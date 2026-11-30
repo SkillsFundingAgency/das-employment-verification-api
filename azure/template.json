@@ -67,6 +67,33 @@
         "sharedManagementResourceGroup": {
             "type": "string"
         },
+        "sqlConnectionString": {
+            "type": "securestring"
+        },
+        "dasSharedServiceBusConnection": {
+            "type": "securestring"
+        },
+        "dasSharedServiceBusTopicName": {
+            "type": "string"
+        },
+        "verifyNotEmployedCompletedTopicName": {
+            "type": "string"
+        },
+        "serviceBusSetupEnabled": {
+            "type": "string"
+        },
+        "evsQueueName": {
+            "type": "string"
+        },
+        "evsSubscriptionName": {
+            "type": "string"
+        },
+        "employmentCheckApiUrl": {
+            "type": "string"
+        },
+        "employmentCheckApiScope": {
+            "type": "string"
+        },
         "utcValue": {
             "type": "string",
             "defaultValue": "[utcNow()]"
@@ -302,6 +329,46 @@
                             {
                                 "name": "LoggingRedisKey",
                                 "value": "[parameters('loggingRedisKey')]"
+                            },
+                            {
+                                "name": "AZURE_FUNCTIONS_ENVIRONMENT",
+                                "value": "[parameters('environmentName')]"
+                            },
+                            {
+                                "name": "SqlConnectionString",
+                                "value": "[parameters('sqlConnectionString')]"
+                            },
+                            {
+                                "name": "DasSharedServiceBusConnection",
+                                "value": "[parameters('dasSharedServiceBusConnection')]"
+                            },
+                            {
+                                "name": "DasSharedServiceBusTopicName",
+                                "value": "[parameters('dasSharedServiceBusTopicName')]"
+                            },
+                            {
+                                "name": "VerifyNotEmployedCompletedTopicName",
+                                "value": "[parameters('verifyNotEmployedCompletedTopicName')]"
+                            },
+                            {
+                                "name": "ServiceBusSetupEnabled",
+                                "value": "[parameters('serviceBusSetupEnabled')]"
+                            },
+                            {
+                                "name": "EvsQueueName",
+                                "value": "[parameters('evsQueueName')]"
+                            },
+                            {
+                                "name": "EvsSubscriptionName",
+                                "value": "[parameters('evsSubscriptionName')]"
+                            },
+                            {
+                                "name": "EmploymentCheckApiUrl",
+                                "value": "[parameters('employmentCheckApiUrl')]"
+                            },
+                            {
+                                "name": "EmploymentCheckApiScope",
+                                "value": "[parameters('employmentCheckApiScope')]"
                             }
                         ]
                     }
