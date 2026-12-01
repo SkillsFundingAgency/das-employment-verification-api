@@ -1,31 +1,33 @@
-using Azure.Identity;
+using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using Microsoft.Extensions.Configuration;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging.Abstractions;
-using Moq;
-using SFA.DAS.EmploymentVerificationService.Application.Mapping;
-using SFA.DAS.EmploymentVerificationService.Application.Services;
+using NUnit.Framework;
 using SFA.DAS.EmploymentVerificationService.Data;
-using SFA.DAS.EmploymentVerificationService.Infrastructure.Clients;
+using SFA.DAS.EmploymentVerificationService.Infrastructure.Messaging;
 using SFA.DAS.EmploymentVerificationService.Infrastructure.Services;
 using SFA.DAS.EmploymentVerificationService.Messages.Learner.Commands;
+using SFA.DAS.EmploymentVerificationService.Messages.Learner.Events;
 using WireMock.RequestBuilders;
 using WireMock.ResponseBuilders;
 using WireMock.Server;
 
 namespace SFA.DAS.EmploymentVerificationService.Specs.StepDefinitions;
 
-public sealed class TestSession
+public sealed class TestSession : IAsyncDisposable
 {
-    private HttpClient? httpClient;
+    private const string CompletionSubscription = "sfa-das-evs-verify-not-employed-completed";
+    private static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
+    private ServiceBusClient? bus;
+    private ServiceBusSender? sender;
+    private ServiceBusReceiver? receiver;
+    private long? nextCompletionSequence;
 
     public WireMockServer Api { get; private set; } = null!;
-    public VerifyNotEmployedService VerifyNotEmployedService { get; private set; } = null!;
-    public EmploymentCheckCompletionService EmploymentCheckCompletionService { get; private set; } = null!;
+    public ServiceBusMessagePublisher Publisher { get; private set; } = null!;
     public EmploymentVerificationDbContext DataContext { get; private set; } = null!;
-    public List<ServiceBusMessage> PublishedMessages { get; } = [];
+    public Guid? CheckCorrelationId { get; set; }
     public VerifyNotEmployed Command { get; } = new()
     {
         CorrelationId = Guid.NewGuid(),
@@ -39,47 +41,87 @@ public sealed class TestSession
 
     public void Start(IConfiguration configuration)
     {
-        Api = WireMockServer.Start();
+        var connection = Environment.GetEnvironmentVariable("DasSharedServiceBusConnection")
+            ?? configuration["DasSharedServiceBusConnection"];
+        if (string.IsNullOrWhiteSpace(connection))
+        {
+            throw new InvalidOperationException("Set DasSharedServiceBusConnection for the EVS Specs.");
+        }
+
+        Api = WireMockServer.Start(port: 5221);
         Api.Given(Request.Create().WithPath("/api/EmploymentCheck/RegisterCheck").UsingPost())
             .RespondWith(Response.Create().WithStatusCode(200));
 
-        var settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["EmploymentCheckApiUrl"] = Api.Url + "/api/EmploymentCheck/RegisterCheck"
-        }).Build();
-
-        var sender = new Mock<ServiceBusSender>(MockBehavior.Strict);
-        sender.Setup(x => x.SendMessageAsync(It.IsAny<ServiceBusMessage>(), It.IsAny<CancellationToken>()))
-            .Callback<ServiceBusMessage, CancellationToken>((message, _) => PublishedMessages.Add(message))
-            .Returns(Task.CompletedTask);
+        var topic = MessagingInfrastructureOptions.Read(configuration).TopicName;
+        bus = new ServiceBusClient(connection);
+        sender = bus.CreateSender(topic);
+        receiver = bus.CreateReceiver(topic, CompletionSubscription);
+        Publisher = new ServiceBusMessagePublisher(sender);
 
         var options = new DbContextOptionsBuilder<EmploymentVerificationDbContext>()
             .UseSqlServer(configuration.GetConnectionString("EmploymentVerificationConnectionString"))
             .Options;
         DataContext = new EmploymentVerificationDbContext(options);
-        var repository = new EmploymentCheckRepository(DataContext);
-        var requestFactory = new EmploymentCheckRequestFactory(TimeProvider.System);
-        httpClient = new HttpClient();
-        var client = new EmploymentCheckClient(httpClient, settings,
-            Mock.Of<IHostEnvironment>(environment => environment.EnvironmentName == Environments.Development),
-            NullLogger<EmploymentCheckClient>.Instance, new DefaultAzureCredential());
-        var publisher = new ServiceBusMessagePublisher(sender.Object);
-        VerifyNotEmployedService = new VerifyNotEmployedService(repository, requestFactory, client,
-            NullLogger<VerifyNotEmployedService>.Instance);
-        EmploymentCheckCompletionService = new EmploymentCheckCompletionService(repository, publisher,
-            TimeProvider.System, NullLogger<EmploymentCheckCompletionService>.Instance);
     }
 
-    public void Stop()
+    public async Task<T> WaitFor<T>(string expected, Func<CancellationToken, Task<T?>> observe) where T : class
     {
+        using var timeout = new CancellationTokenSource(PollTimeout);
         try
         {
-            DataContext?.Dispose();
+            while (true)
+            {
+                var result = await observe(timeout.Token);
+                if (result is not null)
+                {
+                    return result;
+                }
+
+                await Task.Delay(PollInterval, timeout.Token);
+            }
         }
-        finally
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
-            try { httpClient?.Dispose(); }
-            finally { Api?.Dispose(); }
+            throw new AssertionException($"Timed out after {PollTimeout.TotalSeconds}s waiting for {expected}. " +
+                $"Command correlation ID: {Command.CorrelationId}, check correlation ID: {CheckCorrelationId?.ToString() ?? "unknown"}.");
+        }
+    }
+
+    public async Task<ServiceBusReceivedMessage?> FindCompletion(CancellationToken cancellationToken)
+    {
+        // Peek so this run never locks, settles, or removes another scenario's completion.
+        const int batchSize = 100;
+        while (true)
+        {
+            var messages = await receiver!.PeekMessagesAsync(batchSize, nextCompletionSequence, cancellationToken);
+            foreach (var message in messages)
+            {
+                nextCompletionSequence = message.SequenceNumber + 1;
+                if (message.ApplicationProperties.TryGetValue(ServiceBusMessageHeaders.EnclosedMessageTypes, out var type) &&
+                    Equals(type, typeof(VerifyNotEmployedCompleted).AssemblyQualifiedName) &&
+                    message.Body.ToObjectFromJson<VerifyNotEmployedCompleted>()?.CorrelationId == Command.CorrelationId)
+                {
+                    return message;
+                }
+            }
+
+            if (messages.Count < batchSize)
+            {
+                return null;
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Api?.Dispose();
+        if (bus is not null)
+        {
+            await bus.DisposeAsync();
+        }
+        if (DataContext is not null)
+        {
+            await DataContext.DisposeAsync();
         }
     }
 }

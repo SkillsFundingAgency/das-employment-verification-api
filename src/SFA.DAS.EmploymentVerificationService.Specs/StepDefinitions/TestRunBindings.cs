@@ -47,7 +47,7 @@ public sealed class TestRunBindings(TestSession scenario)
         }
         finally
         {
-            scenario.Stop();
+            await scenario.DisposeAsync();
         }
     }
 }

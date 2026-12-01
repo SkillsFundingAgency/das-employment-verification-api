@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
 using Reqnroll;
 using SFA.DAS.EmploymentCheck.Types;
-using SFA.DAS.EmploymentVerificationService.Application.Models;
 using SFA.DAS.EmploymentVerificationService.Messages.Learner.Events;
 using SFA.DAS.EmploymentVerificationService.Models;
 using EmploymentCheckStatus = SFA.DAS.EmploymentVerificationService.Models.EmploymentCheckStatus;
@@ -15,7 +14,7 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
 {
     private bool requestWasNew;
     private EmploymentCheckCompletedEvent? completion;
-    private Task? processing;
+    private VerifyNotEmployedCompleted? receivedCompletion;
 
     [Given("a VerifyNotEmployed check has been published by a consuming service")]
     public async Task PublishedRequest()
@@ -28,8 +27,7 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
     [When("EVS receives the request")]
     public async Task ReceiveRequest()
     {
-        processing = ProcessCommand();
-        await processing;
+        await PublishCommandAndWaitForRegistration();
     }
 
     [When("the same request has not been received previously")]
@@ -43,9 +41,7 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
     [Given("the employment check result has been received from the Employment Check service")]
     public async Task ReceiveEmploymentCheckResult()
     {
-        await ProcessCommand();
-        using var request = ReadSubmittedRequest();
-        var checkCorrelationId = request.RootElement.GetProperty("correlationId").GetGuid();
+        var checkCorrelationId = await PublishCommandAndWaitForRegistration();
         completion = new EmploymentCheckCompletedEvent(checkCorrelationId, false, DateTime.UtcNow, "");
     }
 
@@ -69,17 +65,24 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
         completion = new EmploymentCheckCompletedEvent(completion!.CorrelationId, employed, completion.CheckDate, completion.ErrorType);
     }
 
-    private Task ProcessCommand() =>
-        scenario.VerifyNotEmployedService.ProcessAsync(scenario.Command, CancellationToken.None);
+    private async Task<Guid> PublishCommandAndWaitForRegistration()
+    {
+        await scenario.Publisher.PublishAsync(scenario.Command, CancellationToken.None);
+        var verification = await WaitForVerification("the verification and initial check in SQL",
+            value => value.LearnerEmploymentChecks.Count == 1);
+        scenario.CheckCorrelationId = verification.LearnerEmploymentChecks.Single().Detail.CheckCorrelationId;
+        await scenario.WaitFor("a RegisterCheck response from WireMock", _ =>
+            Task.FromResult(scenario.Api.LogEntries.FirstOrDefault(entry => entry.ResponseMessage is not null &&
+                IsScenarioRegistration(entry.RequestMessage?.Body))));
+        using var request = ReadSubmittedRequest();
+        return request.RootElement.GetProperty("correlationId").GetGuid();
+    }
 
     [When("the result is processed")]
     public async Task ProcessResult()
     {
         Assert.That(completion, Is.Not.Null);
-        processing = scenario.EmploymentCheckCompletionService
-            .ProcessAsync(new EmploymentCheckResult(completion!.CorrelationId, completion.EmploymentResult,
-                completion.CheckDate, completion.ErrorType), CancellationToken.None);
-        await processing;
+        await scenario.Publisher.PublishAsync(completion!, CancellationToken.None);
     }
 
     [When("the result is matched to the verify request")]
@@ -112,16 +115,26 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
         });
     }
 
-    private Task<LearnerEmploymentVerification> LoadVerificationAsync() =>
+    private IQueryable<LearnerEmploymentVerification> VerificationQuery() =>
         scenario.DataContext.LearnerEmploymentVerifications.AsNoTracking()
             .Include(verification => verification.Detail)
             .Include(verification => verification.LearnerEmploymentChecks).ThenInclude(check => check.Detail)
-            .SingleAsync(verification => verification.Detail.ExternalCorrelationId == scenario.Command.CorrelationId);
+            .Where(verification => verification.Detail.ExternalCorrelationId == scenario.Command.CorrelationId);
+
+    private Task<LearnerEmploymentVerification> LoadVerificationAsync() => VerificationQuery().SingleAsync();
+
+    private Task<LearnerEmploymentVerification> WaitForVerification(
+        string expected, Func<LearnerEmploymentVerification, bool> matches) =>
+        scenario.WaitFor(expected, async cancellationToken =>
+        {
+            var verification = await VerificationQuery().SingleOrDefaultAsync(cancellationToken);
+            return verification is not null && matches(verification) ? verification : null;
+        });
 
     [Then("EVS constructs the outgoing RegisterCheckRequest to the Employment Check service")]
     public async Task RegisterCheckRequestWasConstructed()
     {
-        var request = scenario.Api.LogEntries.Single().RequestMessage!;
+        var request = scenario.Api.LogEntries.Single(entry => IsScenarioRegistration(entry.RequestMessage?.Body)).RequestMessage!;
         Assert.That(request.Path, Is.EqualTo("/api/EmploymentCheck/RegisterCheck"));
         Assert.That(request.Method, Is.EqualTo("POST"));
         using var json = ReadSubmittedRequest();
@@ -144,27 +157,41 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
     }
 
     private JsonDocument ReadSubmittedRequest() =>
-        JsonDocument.Parse(scenario.Api.LogEntries.Single().RequestMessage!.Body!);
+        JsonDocument.Parse(scenario.Api.LogEntries.Single(entry => IsScenarioRegistration(entry.RequestMessage?.Body)).RequestMessage!.Body!);
+
+    private bool IsScenarioRegistration(string? body)
+    {
+        if (body is null)
+        {
+            return false;
+        }
+
+        using var request = JsonDocument.Parse(body);
+        return request.RootElement.TryGetProperty("correlationId", out var id) &&
+            id.TryGetGuid(out var correlationId) && correlationId == scenario.CheckCorrelationId;
+    }
 
     [Then("the request is submitted")]
     public void RequestWasSubmitted()
     {
-        Assert.That(processing, Is.Not.Null);
-        Assert.That(processing!.IsCompletedSuccessfully, Is.True);
-        Assert.That(scenario.Api.LogEntries.Single().ResponseMessage!.StatusCode, Is.EqualTo(200));
+        var registration = scenario.Api.LogEntries.Single(entry => IsScenarioRegistration(entry.RequestMessage?.Body));
+        Assert.That(registration.ResponseMessage!.StatusCode, Is.EqualTo(200));
     }
 
     [Then("^the status value stored in the EVS EmploymentVerification table is updated to '(Employed|NotEmployed)'$")]
     public async Task VerificationStatusWasUpdated(EmploymentVerificationStatus verificationStatus)
     {
-        var verification = await LoadVerificationAsync();
+        var verification = await WaitForVerification($"SQL verification status {verificationStatus}",
+            value => value.Detail.Status == verificationStatus);
         Assert.That(verification.Detail.Status, Is.EqualTo(verificationStatus));
     }
 
     [Then("^the result is stored in the EmploymentCheck table with status '(Employed|NotEmployed)'$")]
     public async Task CheckResultWasSaved(EmploymentCheckStatus checkStatus)
     {
-        var verification = await LoadVerificationAsync();
+        var verification = await WaitForVerification($"SQL check status {checkStatus} and response time",
+            value => value.LearnerEmploymentChecks.Single().Detail is { } detail &&
+                detail.Status == (byte)checkStatus && detail.ResponseTime is not null);
         var check = verification.LearnerEmploymentChecks.Single().Detail;
         Assert.Multiple(() =>
         {
@@ -174,10 +201,11 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
     }
 
     [Then("^EVS publishes a VerifyNotEmployedCompleted message with NotEmployed=(True|False)$")]
-    public void CompletionWasPublished(bool notEmployed)
+    public async Task CompletionWasPublished(bool notEmployed)
     {
-        var sent = scenario.PublishedMessages.Single();
-        var message = JsonSerializer.Deserialize<VerifyNotEmployedCompleted>(sent.Body.ToString())!;
+        var sent = await scenario.WaitFor("VerifyNotEmployedCompleted on the test subscription", scenario.FindCompletion);
+        var message = sent.Body.ToObjectFromJson<VerifyNotEmployedCompleted>()!;
+        receivedCompletion = message;
         Assert.Multiple(() =>
         {
             Assert.That(sent.Subject, Is.Null);
@@ -193,12 +221,10 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
     [Then("processing ends")]
     public void ProcessingHasEnded()
     {
-        Assert.That(processing, Is.Not.Null);
         Assert.Multiple(() =>
         {
-            Assert.That(processing!.IsCompletedSuccessfully, Is.True);
-            Assert.That(scenario.PublishedMessages, Has.Count.EqualTo(1));
-            Assert.That(scenario.Api.LogEntries.Count(), Is.EqualTo(1));
+            Assert.That(receivedCompletion?.CorrelationId, Is.EqualTo(scenario.Command.CorrelationId));
+            Assert.That(scenario.Api.LogEntries.Count(entry => IsScenarioRegistration(entry.RequestMessage?.Body)), Is.EqualTo(1));
         });
     }
 }
