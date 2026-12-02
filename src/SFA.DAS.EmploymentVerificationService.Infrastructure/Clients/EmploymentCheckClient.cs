@@ -33,6 +33,8 @@ public sealed class EmploymentCheckClient(
         {
             Content = JsonContent.Create(body)
         };
+        message.Headers.Add("X-Version", "1.0");
+
         if (!environment.IsDevelopment())
         {
             var token = await credential.GetTokenAsync(

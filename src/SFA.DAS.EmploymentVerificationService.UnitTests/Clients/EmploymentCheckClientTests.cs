@@ -82,6 +82,7 @@ public class EmploymentCheckClientTests
             Assert.That(outgoing.Method, Is.EqualTo(HttpMethod.Post));
             Assert.That(outgoing.RequestUri!.AbsoluteUri, Is.EqualTo(configuration["EmploymentCheckApiUrl"]));
             Assert.That(outgoing.Headers.Authorization, Is.Null);
+            Assert.That(outgoing.Headers.GetValues("X-Version"), Is.EqualTo(new[] { "1.0" }));
             Assert.That(outgoing.Content!.Headers.ContentType!.MediaType, Is.EqualTo("application/json"));
             Assert.That(body.EnumerateObject().Select(x => x.Name), Is.EquivalentTo(new[]
                 { "correlationId", "checkType", "uln", "apprenticeshipAccountId", "apprenticeshipId", "minDate", "maxDate" }));
@@ -202,7 +203,12 @@ public class EmploymentCheckClientTests
                 context.Scopes.SequenceEqual(new[] { configuration["EmploymentCheckApiScope"]! })), cancellation.Token))
             .ReturnsAsync(new AccessToken("fake-token", DateTimeOffset.UtcNow.AddMinutes(5)));
         var headers = new List<AuthenticationHeaderValue?>();
-        send.Callback<HttpRequestMessage, CancellationToken>((message, _) => headers.Add(message.Headers.Authorization))
+        var versions = new List<string[]>();
+        send.Callback<HttpRequestMessage, CancellationToken>((message, _) =>
+            {
+                headers.Add(message.Headers.Authorization);
+                versions.Add(message.Headers.GetValues("X-Version").ToArray());
+            })
             .ReturnsAsync(() => new HttpResponseMessage(HttpStatusCode.OK));
 
         // Act
@@ -211,6 +217,7 @@ public class EmploymentCheckClientTests
 
         // Assert
         Assert.That(headers.Select(header => header?.ToString()), Is.EqualTo(new[] { "Bearer fake-token", "Bearer fake-token" }));
+        Assert.That(versions, Is.EqualTo(new[] { new[] { "1.0" }, new[] { "1.0" } }));
         credential.Verify(x => x.GetTokenAsync(It.IsAny<TokenRequestContext>(), cancellation.Token), Times.Exactly(2));
     }
 
