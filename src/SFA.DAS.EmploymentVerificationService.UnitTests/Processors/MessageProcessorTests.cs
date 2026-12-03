@@ -7,15 +7,16 @@ namespace SFA.DAS.EmploymentVerificationService.UnitTests.Processors;
 [TestFixture]
 public class MessageProcessorTests
 {
-    [Test]
-    public async Task ProcessAsync_DeserializesCaseInsensitivePropertiesAndForwardsToken()
+    [TestCase("{\"vAlUe\":\"example\"}")]
+    [TestCase("\uFEFF{\"vAlUe\":\"example\"}")]
+    public async Task ProcessAsync_DeserializesCaseInsensitivePropertiesAndForwardsToken(string json)
     {
         // Arrange
         using var source = new CancellationTokenSource();
         var processor = new RecordingProcessor();
 
         // Act
-        await ((IMessageProcessor)processor).ProcessAsync(new BinaryData("{\"vAlUe\":\"example\"}"), source.Token);
+        await ((IMessageProcessor)processor).ProcessAsync(new BinaryData(json), source.Token);
 
         // Assert
         Assert.Multiple(() =>
@@ -27,6 +28,7 @@ public class MessageProcessorTests
 
     [TestCase("null")]
     [TestCase("{")]
+    [TestCase("\uFEFF{")]
     public void ProcessAsync_RejectsInvalidBodyWithoutCallingTypedProcessor(string json)
     {
         var processor = new RecordingProcessor();

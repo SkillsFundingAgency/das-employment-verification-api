@@ -8,7 +8,13 @@ public abstract class MessageProcessor<TMessage> : IMessageProcessor where TMess
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var message = JsonSerializer.Deserialize<TMessage>(body.ToMemory().Span, MessageProcessorJson.Options)
+        var json = body.ToMemory().Span;
+        if (json is [0xEF, 0xBB, 0xBF, ..])
+        {
+            json = json[3..];
+        }
+
+        var message = JsonSerializer.Deserialize<TMessage>(json, MessageProcessorJson.Options)
             ?? throw new JsonException("Invalid message body.");
 
         return ProcessAsync(message, cancellationToken);
