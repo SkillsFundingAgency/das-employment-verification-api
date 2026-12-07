@@ -23,4 +23,8 @@
     <None Update="appSettings.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="appSettings.Development.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="../SFA.DAS.EmploymentVerification.Database/EVS/**/*.sql;../SFA.DAS.EmploymentVerification.Database/Tables/CheckType.sql;../SFA.DAS.EmploymentVerification.Database/Tables/CommitmentStatus.sql;../SFA.DAS.EmploymentVerification.Database/Tables/PaymentStatus.sql;../SFA.DAS.EmploymentVerification.Database/Tables/ApprovalsStatus.sql;../SFA.DAS.EmploymentVerification.Database/PostDeployment/PostDeploymentScript.sql"
+          Link="RetryTestSchema/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
