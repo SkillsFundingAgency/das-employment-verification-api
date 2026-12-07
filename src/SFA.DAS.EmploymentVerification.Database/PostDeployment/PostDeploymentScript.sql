@@ -19,6 +19,15 @@ IF NOT EXISTS (SELECT 1 FROM [EVS].[VerificationType] WHERE [Id] = 1)
 IF NOT EXISTS (SELECT 1 FROM [EVS].[VerificationStatus] WHERE [Id] = 2)
     INSERT INTO [EVS].[VerificationStatus] ([Id], [Description]) VALUES (2, 'InProgress');
 
+IF NOT EXISTS (SELECT 1 FROM [EVS].[VerificationStatus] WHERE [Id] = 5)
+    INSERT INTO [EVS].[VerificationStatus] ([Id], [Description]) VALUES (5, 'AwaitingRetry');
+
+IF NOT EXISTS (SELECT 1 FROM [EVS].[VerificationStatus] WHERE [Id] = 6)
+    INSERT INTO [EVS].[VerificationStatus] ([Id], [Description]) VALUES (6, 'RetryInProgress');
+
+IF NOT EXISTS (SELECT 1 FROM [EVS].[VerificationStatus] WHERE [Id] = 9)
+    INSERT INTO [EVS].[VerificationStatus] ([Id], [Description]) VALUES (9, 'Failed');
+
 IF NOT EXISTS (SELECT 1 FROM [EVS].[EmploymentCheckStatus] WHERE [Id] = 1)
     INSERT INTO [EVS].[EmploymentCheckStatus] ([Id], [Description]) VALUES (1, 'InProgress');
 
