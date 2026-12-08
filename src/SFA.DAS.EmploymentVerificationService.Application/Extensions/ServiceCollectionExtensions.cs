@@ -12,6 +12,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<EmploymentCheckRequestFactory>();
         services.AddScoped<IVerifyNotEmployedService, VerifyNotEmployedService>();
         services.AddScoped<IEmploymentCheckCompletionService, EmploymentCheckCompletionService>();
+        services.AddScoped<RetryEmploymentChecksService>();
 
         return services;
     }
