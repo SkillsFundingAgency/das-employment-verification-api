@@ -68,13 +68,7 @@ public sealed class VerifyNotEmployedService(
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
-            // Use diagnostic codes and types instead of response bodies or arbitrary exception messages.
-            var reason = exception switch
-            {
-                HttpRequestException { StatusCode: { } status } => $"Registration failed (HTTP {(int)status})",
-                HttpRequestException httpException => $"Registration failed ({httpException.HttpRequestError})",
-                _ => $"Registration failed ({exception.GetType().Name})"
-            };
+            var reason = EmploymentCheckRegistrationFailure.Describe(exception);
             var now = timeProvider.GetUtcNow().UtcDateTime;
             var recorded = await repository.TryRecordCheckFailureAsync(request.CorrelationId, reason, now,
                 now.AddDays(retryOptions.DelayDays), retryOptions.MaximumRetries, cancellationToken);
