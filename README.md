@@ -58,6 +58,8 @@ Configure `src/SFA.DAS.EmploymentVerificationService.Functions/local.settings.js
     "EvsQueueName": "sfa-das-evs-verify-not-employed",
     "EvsSubscriptionName": "sfa-das-evs-verify-not-employed",
     "ServiceBusSetupEnabled": "true",
+    "EmploymentCheckRetrySchedule": "0 */5 * * * *",
+    "AzureWebJobs.RetryEmploymentChecksTimerTrigger.Disabled": "true",
     "EmploymentCheckApiUrl": "http://127.0.0.1:5221/api/EmploymentCheck/RegisterCheck"
   }
 }
@@ -66,6 +68,8 @@ Configure `src/SFA.DAS.EmploymentVerificationService.Functions/local.settings.js
 Use valid JSON (no `//` comments). Never commit credentials or local settings containing secrets. Start Azurite if using `UseDevelopmentStorage=true`.
 
 **Service Bus setup:** When `ServiceBusSetupEnabled=true`, EVS can create its queue and subscription if missing, using the configured SQL filter and forwarding. The shared `bundle-1` **topic must already exist**. For existing subscriptions, startup validates the expected destination and rules; it does **not** silently overwrite mismatched rules or forwarding, and it may remove the `$Default` rule. Use `true` only when your identity has the required management permissions and you are allowed to manage these resources. Otherwise, use `false` and have the resources provisioned beforehand. This setting does not create the separate Specs completion subscription.
+
+The retry schedule checks for due work every five minutes. `EmploymentCheckRetryBatchSize` defaults to 50. `EmploymentCheckRetry__DelayDays` defaults to one day and controls when a failed check becomes eligible. Keep the timer disabled when using shared services. Set `AzureWebJobs.RetryEmploymentChecksTimerTrigger.Disabled` to `false` for local retry testing against an isolated environment. Azure deployments keep the flag set to `true`.
 
 **Employment Check API:** For the real API, follow its own local-running documentation and set `EmploymentCheckApiUrl` to its reachable endpoint (or use an approved development endpoint). If it cannot be run locally, use a mock that accepts `POST /api/EmploymentCheck/RegisterCheck`, records the request and returns a successful HTTP status. The Specs project starts its own WireMock automatically; do not start another mock on the same port when running Specs.
 
