@@ -119,7 +119,12 @@ public class EmploymentCheckClientTests
     }
 
     [TestCase(400)]
+    [TestCase(401)]
+    [TestCase(403)]
+    [TestCase(404)]
+    [TestCase(429)]
     [TestCase(500)]
+    [TestCase(503)]
     [TestCase(302)]
     public void SendAsync_PropagatesNonSuccessStatusWithoutRetry(int status)
     {

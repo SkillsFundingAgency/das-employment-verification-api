@@ -10,6 +10,8 @@ public sealed class VerifyNotEmployedService(
     IEmploymentCheckRepository repository,
     EmploymentCheckRequestFactory requestFactory,
     IEmploymentCheckClient client,
+    EmploymentCheckRetryOptions retryOptions,
+    TimeProvider timeProvider,
     ILogger<VerifyNotEmployedService> logger) : IVerifyNotEmployedService
 {
     public async Task ProcessAsync(VerifyNotEmployed command, CancellationToken cancellationToken)
@@ -60,7 +62,27 @@ public sealed class VerifyNotEmployedService(
 
         await repository.SaveVerificationAsync(verification, cancellationToken);
         logger.LogInformation("New request persisted for {CorrelationId}", command.CorrelationId);
-        await client.SendAsync(request, cancellationToken);
+        try
+        {
+            await client.SendAsync(request, cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Use diagnostic codes and types instead of response bodies or arbitrary exception messages.
+            var reason = exception switch
+            {
+                HttpRequestException { StatusCode: { } status } => $"Registration failed (HTTP {(int)status})",
+                HttpRequestException httpException => $"Registration failed ({httpException.HttpRequestError})",
+                _ => $"Registration failed ({exception.GetType().Name})"
+            };
+            var now = timeProvider.GetUtcNow().UtcDateTime;
+            var recorded = await repository.TryRecordCheckFailureAsync(request.CorrelationId, reason, now,
+                now.AddDays(retryOptions.DelayDays), retryOptions.MaximumRetries, cancellationToken);
+            logger.LogWarning("Registration failure for check {CheckCorrelationId}. Reason {FailureReason}. Applied {Applied}",
+                request.CorrelationId, reason, recorded);
+            return;
+        }
+
         logger.LogInformation("Employment Check API submission completed for {CorrelationId}", command.CorrelationId);
     }
 }

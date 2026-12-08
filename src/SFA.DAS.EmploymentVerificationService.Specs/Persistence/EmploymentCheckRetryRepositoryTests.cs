@@ -198,10 +198,12 @@ public sealed class EmploymentCheckRetryRepositoryTests
         Assert.That(after.LearnerEmploymentChecks.Single().Detail.Status, Is.EqualTo((byte)CheckStatus.InProgress));
     }
 
-    [TestCase(0, true, VerificationStatus.AwaitingRetry)]
-    [TestCase(MaximumRetries, true, VerificationStatus.Failed)]
-    [TestCase(0, false, VerificationStatus.Failed)]
-    public async Task FailurePersistsTheReasonAndSchedulesOnlyWhenPermitted(byte retryCount, bool schedule,
+    [TestCase(0, MaximumRetries, true, VerificationStatus.AwaitingRetry)]
+    [TestCase(MaximumRetries, MaximumRetries, true, VerificationStatus.Failed)]
+    [TestCase(1, 1, true, VerificationStatus.Failed)]
+    [TestCase(0, 0, true, VerificationStatus.Failed)]
+    [TestCase(0, MaximumRetries, false, VerificationStatus.Failed)]
+    public async Task FailurePersistsTheReasonAndSchedulesOnlyWhenPermitted(byte retryCount, byte maximumRetries, bool schedule,
         VerificationStatus expectedStatus)
     {
         var original = await InsertVerification(VerificationStatus.InProgress, retryCount: retryCount, checkStatus: CheckStatus.InProgress);
@@ -210,7 +212,7 @@ public sealed class EmploymentCheckRetryRepositoryTests
         var reason = new string('x', 201);
         var due = Now.AddMinutes(5);
 
-        Assert.That(await repository.TryRecordCheckFailureAsync(CorrelationId(original), reason, Now, schedule ? due : null, MaximumRetries, default),
+        Assert.That(await repository.TryRecordCheckFailureAsync(CorrelationId(original), reason, Now, schedule ? due : null, maximumRetries, default),
             Is.True);
         Assert.That(await repository.TryRecordRegistrationAcceptedAsync(CorrelationId(original), default), Is.False);
 
@@ -219,13 +221,56 @@ public sealed class EmploymentCheckRetryRepositoryTests
         Assert.Multiple(() =>
         {
             Assert.That(after.Detail.Status, Is.EqualTo(expectedStatus));
+            Assert.That(after.Detail.ExternalCorrelationId, Is.EqualTo(original.Detail.ExternalCorrelationId));
             Assert.That(after.Detail.RetryCount, Is.EqualTo(retryCount));
             Assert.That(after.Detail.NextRetryTime, Is.EqualTo(expectedStatus == VerificationStatus.AwaitingRetry ? due : (DateTime?)null));
             Assert.That(after.Detail.FailureReason, Is.EqualTo(reason[..200]));
             Assert.That(check.Status, Is.EqualTo((byte)CheckStatus.Failed));
+            Assert.That(check.CheckCorrelationId, Is.EqualTo(CorrelationId(original)));
             Assert.That(check.FailureReason, Is.EqualTo(reason[..200]));
             Assert.That(check.ResponseTime, Is.EqualTo(Now));
         });
+    }
+
+    [Test]
+    public async Task OlderAttemptCannotOverwriteTheCurrentRetry()
+    {
+        var original = await InsertVerification(VerificationStatus.AwaitingRetry, Now);
+        await using var database = OpenContext();
+        var repository = new EmploymentCheckRepository(database);
+        var retry = await Claim(repository, original);
+
+        Assert.That(await repository.TryRecordCheckSuccessAsync(CorrelationId(original), true, Now, default), Is.False);
+        Assert.That(await repository.TryRecordCheckFailureAsync(CorrelationId(original), "Late failure", Now,
+            Now, MaximumRetries, default), Is.False);
+        Assert.That(await repository.TryRecordCheckSuccessAsync(retry!.CorrelationId, true, Now, default), Is.True);
+    }
+
+    [TestCase(true, VerificationStatus.Employed, CheckStatus.Employed)]
+    [TestCase(false, VerificationStatus.NotEmployed, CheckStatus.NotEmployed)]
+    public async Task MatchingSuccessfulCompletionCanReplayWithoutChangingTheStoredOutcome(bool employed,
+        VerificationStatus parentStatus, CheckStatus checkStatus)
+    {
+        var original = await InsertVerification(VerificationStatus.InProgress, Now, checkStatus: CheckStatus.InProgress);
+        var correlationId = CorrelationId(original);
+        await using var database = OpenContext();
+        var repository = new EmploymentCheckRepository(database);
+
+        Assert.That(await repository.TryRecordCheckSuccessAsync(correlationId, employed, Now, default), Is.True);
+        Assert.That(await repository.TryRecordCheckSuccessAsync(correlationId, employed, Now.AddMinutes(1), default), Is.True);
+        Assert.That(await repository.TryRecordCheckSuccessAsync(correlationId, !employed, Now, default), Is.False);
+        Assert.That(await repository.TryRecordCheckFailureAsync(correlationId, "Late failure", Now,
+            Now, MaximumRetries, default), Is.False);
+        Assert.That(await repository.TryRecordRegistrationAcceptedAsync(correlationId, default), Is.False);
+
+        var after = await LoadVerification(original.EmploymentVerificationId);
+        var check = after.LearnerEmploymentChecks.Single().Detail;
+        Assert.That(after.Detail.Status, Is.EqualTo(parentStatus));
+        Assert.That(after.Detail.NextRetryTime, Is.Null);
+        Assert.That(after.Detail.FailureReason, Is.Null);
+        Assert.That(after.Detail.ExternalCorrelationId, Is.EqualTo(original.Detail.ExternalCorrelationId));
+        Assert.That(check.Status, Is.EqualTo((byte)checkStatus));
+        Assert.That(check.ResponseTime, Is.EqualTo(Now));
     }
 
     [Test]

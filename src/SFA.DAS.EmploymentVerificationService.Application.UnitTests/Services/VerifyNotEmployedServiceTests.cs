@@ -1,3 +1,4 @@
+using System.Net;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
@@ -14,6 +15,9 @@ namespace SFA.DAS.EmploymentVerificationService.Application.UnitTests.Services;
 [TestFixture]
 public class VerifyNotEmployedServiceTests
 {
+    private static readonly DateTimeOffset Now = new(2026, 10, 29, 12, 0, 0, TimeSpan.Zero);
+    private const int DelayDays = 4;
+    private const byte MaximumRetries = 2;
     private Mock<IEmploymentCheckRepository> repository = null!;
     private Mock<IEmploymentCheckClient> client = null!;
     private EmploymentCheckRequestFactory factory = null!;
@@ -26,9 +30,10 @@ public class VerifyNotEmployedServiceTests
         repository = new Mock<IEmploymentCheckRepository>(MockBehavior.Strict);
         client = new Mock<IEmploymentCheckClient>(MockBehavior.Strict);
         var clock = new Mock<TimeProvider>();
-        clock.Setup(x => x.GetUtcNow()).Returns(new DateTimeOffset(2026, 10, 29, 12, 0, 0, TimeSpan.Zero));
+        clock.Setup(x => x.GetUtcNow()).Returns(Now);
         factory = new EmploymentCheckRequestFactory(clock.Object);
-        service = new VerifyNotEmployedService(repository.Object, factory, client.Object, NullLogger<VerifyNotEmployedService>.Instance);
+        service = new VerifyNotEmployedService(repository.Object, factory, client.Object, new EmploymentCheckRetryOptions(MaximumRetries, DelayDays),
+            clock.Object, NullLogger<VerifyNotEmployedService>.Instance);
         command = new VerifyNotEmployed
         {
             CorrelationId = Guid.NewGuid(),
@@ -76,6 +81,7 @@ public class VerifyNotEmployedServiceTests
             Assert.That(verification.Detail.ExternalCorrelationId, Is.EqualTo(command.CorrelationId));
             Assert.That(verification.Detail.Type, Is.EqualTo(EmploymentVerificationType.NonEmployment));
             Assert.That(verification.Detail.Status, Is.EqualTo(EmploymentVerificationStatus.InProgress));
+            Assert.That(verification.Detail.RetryCount, Is.Zero);
             Assert.That(verification.Detail.StartDate, Is.EqualTo(DateOnly.FromDateTime(command.StartDate)));
             Assert.That(verification.Detail.DurationInDays, Is.EqualTo(expectedDuration));
             Assert.That(verification.Detail.Reference, Is.EqualTo(command.Reference));
@@ -96,7 +102,7 @@ public class VerifyNotEmployedServiceTests
     }
 
     [Test]
-    public async Task ProcessAsync_IgnoresExistingRequest()
+    public async Task ProcessAsync_DoesNotResubmitExistingVerification()
     {
         repository.Setup(x => x.VerificationExists(command.CorrelationId, CancellationToken.None)).ReturnsAsync(true);
 
@@ -152,4 +158,93 @@ public class VerifyNotEmployedServiceTests
         client.VerifyNoOtherCalls();
     }
 
+    [TestCase(HttpStatusCode.BadRequest)]
+    [TestCase(HttpStatusCode.Unauthorized)]
+    [TestCase(HttpStatusCode.Forbidden)]
+    [TestCase(HttpStatusCode.NotFound)]
+    [TestCase(HttpStatusCode.TooManyRequests)]
+    [TestCase(HttpStatusCode.InternalServerError)]
+    [TestCase(HttpStatusCode.ServiceUnavailable)]
+    public async Task ProcessAsync_SchedulesFailureForEveryHttpErrorStatus(HttpStatusCode status)
+    {
+        var saved = ArrangeInitialSubmission(new HttpRequestException("Response details", null, status));
+        var reason = $"Registration failed (HTTP {(int)status})";
+        var persistence = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        repository.Setup(x => x.TryRecordCheckFailureAsync(It.IsAny<Guid>(), reason, Now.UtcDateTime,
+            Now.UtcDateTime.AddDays(DelayDays), MaximumRetries, default)).Returns(persistence.Task);
+
+        var processing = service.ProcessAsync(command, default);
+        Assert.That(processing.IsCompleted, Is.False);
+        persistence.SetResult(true);
+        await processing;
+
+        repository.Verify(x => x.TryRecordCheckFailureAsync(saved().LearnerEmploymentChecks.Single().Detail.CheckCorrelationId,
+            reason, Now.UtcDateTime, Now.UtcDateTime.AddDays(DelayDays), MaximumRetries, default), Times.Once);
+        Assert.That(saved().Detail.ExternalCorrelationId, Is.EqualTo(command.CorrelationId));
+        Assert.That(saved().Detail.RetryCount, Is.Zero);
+
+        repository.Setup(x => x.VerificationExists(command.CorrelationId, default)).ReturnsAsync(true);
+        await service.ProcessAsync(command, default);
+        client.Verify(x => x.SendAsync(It.IsAny<EmploymentCheckRequest>(), default), Times.Once);
+        repository.Verify(x => x.SaveVerificationAsync(It.IsAny<LearnerEmploymentVerification>(), default), Times.Once);
+    }
+
+    private static IEnumerable<TestCaseData> RegistrationExceptions()
+    {
+        yield return new TestCaseData(new HttpRequestException(HttpRequestError.ConnectionError, "Connection reset"), "ConnectionError");
+        yield return new TestCaseData(new TaskCanceledException("Timeout", new TimeoutException()), "TaskCanceledException");
+        yield return new TestCaseData(new InvalidOperationException("Configuration error"), "InvalidOperationException");
+        yield return new TestCaseData(new System.Security.Authentication.AuthenticationException("Authentication error"), "AuthenticationException");
+        yield return new TestCaseData(new OverflowException("Invalid employer account"), "OverflowException");
+    }
+
+    [TestCaseSource(nameof(RegistrationExceptions))]
+    public async Task ProcessAsync_SchedulesFailureForRegistrationExceptions(Exception exception, string reason)
+    {
+        ArrangeInitialSubmission(exception);
+        repository.Setup(x => x.TryRecordCheckFailureAsync(It.IsAny<Guid>(), $"Registration failed ({reason})",
+            Now.UtcDateTime, Now.UtcDateTime.AddDays(DelayDays), MaximumRetries, default)).ReturnsAsync(true);
+
+        await service.ProcessAsync(command, default);
+
+        repository.VerifyAll();
+    }
+
+    [Test]
+    public void ProcessAsync_PropagatesHostCancellationWithoutRecordingFailure()
+    {
+        using var source = new CancellationTokenSource();
+        ArrangeInitialSubmission(new OperationCanceledException(source.Token), source.Token, source.Cancel);
+
+        Assert.ThrowsAsync<OperationCanceledException>(() => service.ProcessAsync(command, source.Token));
+        Assert.That(source.IsCancellationRequested, Is.True);
+    }
+
+    [Test]
+    public void ProcessAsync_PropagatesFailurePersistenceErrors()
+    {
+        ArrangeInitialSubmission(new HttpRequestException("Rejected", null, HttpStatusCode.BadRequest));
+        var error = new InvalidOperationException("SQL update failed");
+        repository.Setup(x => x.TryRecordCheckFailureAsync(It.IsAny<Guid>(), "Registration failed (HTTP 400)",
+            Now.UtcDateTime, Now.UtcDateTime.AddDays(DelayDays), MaximumRetries, default)).ThrowsAsync(error);
+
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(() => service.ProcessAsync(command, default)), Is.SameAs(error));
+        client.Verify(x => x.SendAsync(It.IsAny<EmploymentCheckRequest>(), default), Times.Once);
+    }
+
+    private Func<LearnerEmploymentVerification> ArrangeInitialSubmission(Exception error, CancellationToken token = default,
+        Action? duringSend = null)
+    {
+        LearnerEmploymentVerification? saved = null;
+        repository.Setup(x => x.VerificationExists(command.CorrelationId, token)).ReturnsAsync(false);
+        repository.Setup(x => x.SaveVerificationAsync(It.IsAny<LearnerEmploymentVerification>(), token))
+            .Callback<LearnerEmploymentVerification, CancellationToken>((verification, _) => saved = verification)
+            .Returns(Task.CompletedTask);
+        client.Setup(x => x.SendAsync(It.IsAny<EmploymentCheckRequest>(), token)).Returns(() =>
+        {
+            duringSend?.Invoke();
+            return Task.FromException(error);
+        });
+        return () => saved!;
+    }
 }
