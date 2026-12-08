@@ -12,7 +12,7 @@ public class EmploymentCheckRepository(EmploymentVerificationDbContext context) 
     {
         return context.LearnerEmploymentVerifications
             .AsNoTracking()
-            .AnyAsync(x => x.Detail.ExternalCorrelationId == externalCorrelationId, cancellationToken);
+            .AnyAsync(verification => verification.Detail.ExternalCorrelationId == externalCorrelationId, cancellationToken);
     }
 
     public async Task SaveVerificationAsync(LearnerEmploymentVerification verification, CancellationToken cancellationToken)
@@ -124,7 +124,32 @@ public class EmploymentCheckRepository(EmploymentVerificationDbContext context) 
         return updated == 1;
     }
 
-    public async Task<bool> TryRecordCheckFailureAsync(Guid checkCorrelationId, string? failureReason, DateTime utcNow,
+    public async Task<bool> TryRecordCheckSuccessAsync(Guid checkCorrelationId, bool employed, DateTime utcNow,
+        CancellationToken cancellationToken)
+    {
+        var checkStatus = employed ? EmploymentCheckStatus.Employed : EmploymentCheckStatus.NotEmployed;
+        var verificationStatus = employed ? EmploymentVerificationStatus.Employed : EmploymentVerificationStatus.NotEmployed;
+        var updated = await TryRecordCheckOutcomeAsync(checkCorrelationId, checkStatus, null, utcNow,
+            active => active.ExecuteUpdateAsync(setters => setters
+                .SetProperty(verification => verification.Status, verificationStatus)
+                .SetProperty(verification => verification.FailureReason, (string?)null)
+                .SetProperty(verification => verification.NextRetryTime, (DateTime?)null), cancellationToken),
+            cancellationToken);
+
+        if (updated)
+        {
+            return true;
+        }
+
+        // A redelivery after SQL commit must still be able to publish the same result.
+        return await LatestChecks().AnyAsync(check => check.Detail.CheckCorrelationId == checkCorrelationId
+            && check.Detail.Status == (byte)checkStatus
+            && context.Set<EmploymentVerification>().Any(verification =>
+                verification.Id == check.LearnerEmploymentVerificationId && verification.Status == verificationStatus),
+            cancellationToken);
+    }
+
+    public Task<bool> TryRecordCheckFailureAsync(Guid checkCorrelationId, string? failureReason, DateTime utcNow,
         DateTime? nextRetryTime, byte maximumRetries, CancellationToken cancellationToken)
     {
         if (failureReason is { Length: > 200 })
@@ -132,9 +157,8 @@ public class EmploymentCheckRepository(EmploymentVerificationDbContext context) 
             failureReason = failureReason[..200];
         }
 
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-        var updated = await VerificationsWithActiveCheck(checkCorrelationId)
-            .ExecuteUpdateAsync(setters =>
+        return TryRecordCheckOutcomeAsync(checkCorrelationId, EmploymentCheckStatus.Failed, failureReason, utcNow,
+            active => active.ExecuteUpdateAsync(setters =>
             {
                 setters.SetProperty(verification => verification.FailureReason, failureReason);
                 if (nextRetryTime is { } retryAt)
@@ -153,22 +177,30 @@ public class EmploymentCheckRepository(EmploymentVerificationDbContext context) 
                         .SetProperty(verification => verification.Status, EmploymentVerificationStatus.Failed)
                         .SetProperty(verification => verification.NextRetryTime, (DateTime?)null);
                 }
-            }, cancellationToken);
+            }, cancellationToken), cancellationToken);
+    }
+
+    private async Task<bool> TryRecordCheckOutcomeAsync(Guid checkCorrelationId, EmploymentCheckStatus status,
+        string? failureReason, DateTime utcNow, Func<IQueryable<EmploymentVerification>, Task<int>> updateVerification,
+        CancellationToken cancellationToken)
+    {
+        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        var updated = await updateVerification(VerificationsWithActiveCheck(checkCorrelationId));
 
         if (updated != 1)
         {
             return false;
         }
 
-        var failed = await context.Set<EmploymentCheck>()
+        var updatedCheck = await context.Set<EmploymentCheck>()
             .Where(check => check.CheckCorrelationId == checkCorrelationId
                 && check.Status == (byte)EmploymentCheckStatus.InProgress)
             .ExecuteUpdateAsync(setters => setters
-                .SetProperty(check => check.Status, (byte)EmploymentCheckStatus.Failed)
+                .SetProperty(check => check.Status, (byte)status)
                 .SetProperty(check => check.FailureReason, failureReason)
                 .SetProperty(check => check.ResponseTime, utcNow), cancellationToken);
 
-        if (failed != 1)
+        if (updatedCheck != 1)
         {
             return false;
         }

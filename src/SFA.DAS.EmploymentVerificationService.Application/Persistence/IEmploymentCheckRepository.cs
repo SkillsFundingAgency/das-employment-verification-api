@@ -20,6 +20,13 @@ public interface IEmploymentCheckRepository
     Task<bool> TryRecordRegistrationAcceptedAsync(Guid checkCorrelationId, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Records a successful result for the active attempt or recognizes an already saved
+    /// matching result so publication can be retried on redelivery.
+    /// </summary>
+    Task<bool> TryRecordCheckSuccessAsync(Guid checkCorrelationId, bool employed, DateTime utcNow,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// Records failure for the active attempt. A null next retry time, or exhaustion of the
     /// supplied retry budget, makes the verification terminal.
     /// </summary>

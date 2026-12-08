@@ -2,8 +2,6 @@ using Microsoft.Extensions.Logging;
 using SFA.DAS.EmploymentVerificationService.Application.Models;
 using SFA.DAS.EmploymentVerificationService.Application.Persistence;
 using SFA.DAS.EmploymentVerificationService.Messages.Learner.Events;
-using SFA.DAS.EmploymentVerificationService.Models;
-using EmploymentCheckStatus = SFA.DAS.EmploymentVerificationService.Models.EmploymentCheckStatus;
 
 namespace SFA.DAS.EmploymentVerificationService.Application.Services;
 
@@ -11,6 +9,7 @@ public sealed class EmploymentCheckCompletionService(
     IEmploymentCheckRepository repository,
     IMessagePublisher publisher,
     TimeProvider timeProvider,
+    EmploymentCheckRetryOptions retryOptions,
     ILogger<EmploymentCheckCompletionService> logger) : IEmploymentCheckCompletionService
 {
     public async Task ProcessAsync(EmploymentCheckResult result, CancellationToken cancellationToken)
@@ -18,37 +17,23 @@ public sealed class EmploymentCheckCompletionService(
         cancellationToken.ThrowIfCancellationRequested();
         var responseTime = timeProvider.GetUtcNow().UtcDateTime;
 
-        var verification = await repository.GetVerificationForCheckAsync(result.CorrelationId, cancellationToken);
-        if (verification is null)
-        {
-            logger.LogWarning("No matching request found for {CorrelationId}", result.CorrelationId);
-            return;
-        }
-
-        var check = verification.LearnerEmploymentChecks
-            .Single(check => check.Detail.CheckCorrelationId == result.CorrelationId).Detail;
-        check.ResponseTime = responseTime;
-
         if (result.EmploymentResult is not { } employed || !string.IsNullOrEmpty(result.ErrorType))
         {
-            const int maxFailureReasonLength = 200;
-            check.Status = (byte)EmploymentCheckStatus.Failed;
-            check.FailureReason = result.ErrorType is { Length: > maxFailureReasonLength } errorType
-                ? errorType[..maxFailureReasonLength]
-                : result.ErrorType;
-            await repository.SaveChangesAsync(cancellationToken);
-            logger.LogWarning("Employment check failure persisted for {CorrelationId}", result.CorrelationId);
+            var failureReason = string.IsNullOrWhiteSpace(result.ErrorType) ? "Missing or invalid employment check result" : result.ErrorType;
+            var recorded = await repository.TryRecordCheckFailureAsync(result.CorrelationId, failureReason, responseTime,
+                responseTime.AddDays(retryOptions.DelayDays), retryOptions.MaximumRetries, cancellationToken);
+            logger.LogInformation("Employment check failure for {CorrelationId}. Applied {Applied}", result.CorrelationId, recorded);
             return;
         }
 
-        check.Status = (byte)(employed ? EmploymentCheckStatus.Employed : EmploymentCheckStatus.NotEmployed);
-        check.FailureReason = null;
-        verification.Detail.Status = employed
-            ? EmploymentVerificationStatus.Employed
-            : EmploymentVerificationStatus.NotEmployed;
+        if (!await repository.TryRecordCheckSuccessAsync(result.CorrelationId, employed, responseTime, cancellationToken))
+        {
+            logger.LogInformation("No current matching employment check result for {CorrelationId}", result.CorrelationId);
+            return;
+        }
 
-        await repository.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Employment check result persisted for {CorrelationId}", result.CorrelationId);
+        var verification = await repository.GetVerificationForCheckAsync(result.CorrelationId, cancellationToken)
+            ?? throw new InvalidOperationException("The saved employment check could not be loaded for publication.");
 
         await publisher.PublishAsync(new VerifyNotEmployedCompleted
         {

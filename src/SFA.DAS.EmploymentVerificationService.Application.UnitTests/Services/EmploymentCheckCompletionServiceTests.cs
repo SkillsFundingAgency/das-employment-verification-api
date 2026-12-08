@@ -6,7 +6,6 @@ using SFA.DAS.EmploymentVerificationService.Application.Persistence;
 using SFA.DAS.EmploymentVerificationService.Application.Services;
 using SFA.DAS.EmploymentVerificationService.Messages.Learner.Events;
 using SFA.DAS.EmploymentVerificationService.Models;
-using EmploymentCheckStatus = SFA.DAS.EmploymentVerificationService.Models.EmploymentCheckStatus;
 
 namespace SFA.DAS.EmploymentVerificationService.Application.UnitTests.Services;
 
@@ -14,11 +13,12 @@ namespace SFA.DAS.EmploymentVerificationService.Application.UnitTests.Services;
 public class EmploymentCheckCompletionServiceTests
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 29, 12, 34, 56, TimeSpan.Zero);
+    private const int DelayDays = 4;
+    private const byte MaximumRetries = 2;
     private Mock<IEmploymentCheckRepository> repository = null!;
     private Mock<IMessagePublisher> publisher = null!;
     private EmploymentCheckCompletionService service = null!;
     private LearnerEmploymentVerification verification = null!;
-    private EmploymentCheck check = null!;
     private EmploymentCheckResult result = null!;
 
     [SetUp]
@@ -28,149 +28,118 @@ public class EmploymentCheckCompletionServiceTests
         publisher = new Mock<IMessagePublisher>(MockBehavior.Strict);
         var clock = new Mock<TimeProvider>();
         clock.Setup(x => x.GetUtcNow()).Returns(Now);
-        service = new EmploymentCheckCompletionService(repository.Object, publisher.Object, clock.Object, NullLogger<EmploymentCheckCompletionService>.Instance);
-        check = new EmploymentCheck
-        {
-            CheckCorrelationId = Guid.NewGuid(),
-            Status = (byte)EmploymentCheckStatus.InProgress
-        };
+        service = new EmploymentCheckCompletionService(repository.Object, publisher.Object, clock.Object,
+            new EmploymentCheckRetryOptions(MaximumRetries, DelayDays), NullLogger<EmploymentCheckCompletionService>.Instance);
         verification = new LearnerEmploymentVerification
         {
-            Detail = new EmploymentVerification
-            {
-                ExternalCorrelationId = Guid.NewGuid(),
-                Status = EmploymentVerificationStatus.InProgress
-            },
+            Detail = new EmploymentVerification { ExternalCorrelationId = Guid.NewGuid() },
             UniqueLearnerNumber = 1234567890,
             EmployerAccountId = 456,
-            ApprenticeshipId = 789,
-            LearnerEmploymentChecks = [new LearnerEmploymentCheck { Detail = check }]
+            ApprenticeshipId = 789
         };
-        result = new EmploymentCheckResult(check.CheckCorrelationId, false,
-            new DateTime(2026, 3, 3, 12, 0, 0, DateTimeKind.Utc), null);
+        result = new EmploymentCheckResult(Guid.NewGuid(), false, Now.UtcDateTime.AddHours(-1), null);
     }
 
-    [TestCase(false, true, EmploymentCheckStatus.NotEmployed, EmploymentVerificationStatus.NotEmployed)]
-    [TestCase(true, false, EmploymentCheckStatus.Employed, EmploymentVerificationStatus.Employed)]
-    public async Task ProcessAsync_RecordsResultAndPublishesMappedMessage(
-        bool employed, bool notEmployed, EmploymentCheckStatus expectedCheckStatus,
-        EmploymentVerificationStatus expectedVerificationStatus)
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task ProcessAsync_RecordsCurrentUtcTimeAndPublishesUsingOriginalCorrelation(bool employed)
     {
-        // Arrange
+        using var source = new CancellationTokenSource();
+        var token = source.Token;
         result = result with { EmploymentResult = employed };
-        repository.Setup(x => x.GetVerificationForCheckAsync(check.CheckCorrelationId, CancellationToken.None)).ReturnsAsync(verification);
-        repository.Setup(x => x.SaveChangesAsync(CancellationToken.None))
-            .Callback(() =>
-            {
-                Assert.That(check.Status, Is.EqualTo((byte)expectedCheckStatus));
-                Assert.That(verification.Detail.Status, Is.EqualTo(expectedVerificationStatus));
-            })
-            .Returns(Task.CompletedTask);
+        repository.Setup(x => x.TryRecordCheckSuccessAsync(result.CorrelationId, employed, Now.UtcDateTime, token)).ReturnsAsync(true);
+        repository.Setup(x => x.GetVerificationForCheckAsync(result.CorrelationId, token)).ReturnsAsync(verification);
         publisher.Setup(x => x.PublishAsync(It.Is<VerifyNotEmployedCompleted>(message =>
             message.CorrelationId == verification.Detail.ExternalCorrelationId &&
             message.CorrelationId != result.CorrelationId &&
             message.ULN == verification.UniqueLearnerNumber &&
             message.ApprenticeshipId == verification.ApprenticeshipId &&
             message.EmployerAccountIdentifier == verification.EmployerAccountId &&
-            message.NotEmployed == notEmployed), CancellationToken.None, true)).Returns(Task.CompletedTask);
+            message.NotEmployed == !employed), token, true)).Returns(Task.CompletedTask);
 
-        // Act
-        await service.ProcessAsync(result, CancellationToken.None);
+        await service.ProcessAsync(result, token);
 
-        // Assert
         repository.VerifyAll();
-        repository.Verify(x => x.SaveChangesAsync(CancellationToken.None), Times.Once);
         publisher.VerifyAll();
-    }
-
-    [Test]
-    public async Task ProcessAsync_RecordsCurrentUtcTimeInsteadOfIncomingCheckDate()
-    {
-        // Arrange
-        repository.Setup(x => x.GetVerificationForCheckAsync(result.CorrelationId, CancellationToken.None)).ReturnsAsync(verification);
-        repository.Setup(x => x.SaveChangesAsync(CancellationToken.None)).Returns(Task.CompletedTask);
-        publisher.Setup(x => x.PublishAsync(It.IsAny<VerifyNotEmployedCompleted>(), CancellationToken.None, true)).Returns(Task.CompletedTask);
-
-        // Act
-        await service.ProcessAsync(result, CancellationToken.None);
-
-        // Assert
-        Assert.That(check.ResponseTime, Is.Not.Null);
-        Assert.Multiple(() =>
-        {
-            Assert.That(check.ResponseTime, Is.EqualTo(Now.UtcDateTime));
-            Assert.That(check.ResponseTime!.Value.Kind, Is.EqualTo(DateTimeKind.Utc));
-            Assert.That(check.ResponseTime, Is.Not.EqualTo(result.CheckDate));
-        });
-    }
-
-    [Test]
-    public async Task ProcessAsync_IgnoresUnmatchedCorrelationId()
-    {
-        // Arrange
-        repository.Setup(x => x.GetVerificationForCheckAsync(result.CorrelationId, CancellationToken.None))
-            .ReturnsAsync((LearnerEmploymentVerification?)null);
-
-        // Act
-        await service.ProcessAsync(result, CancellationToken.None);
-
-        // Assert
-        repository.Verify(x => x.GetVerificationForCheckAsync(result.CorrelationId, CancellationToken.None), Times.Once);
-        repository.VerifyNoOtherCalls();
-        publisher.VerifyNoOtherCalls();
     }
 
     [Test]
     public async Task ProcessAsync_AwaitsPersistenceBeforePublishing()
     {
-        // Arrange
-        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        repository.Setup(x => x.GetVerificationForCheckAsync(result.CorrelationId, CancellationToken.None)).ReturnsAsync(verification);
-        repository.Setup(x => x.SaveChangesAsync(CancellationToken.None)).Returns(saved.Task);
-        publisher.Setup(x => x.PublishAsync(It.IsAny<VerifyNotEmployedCompleted>(), CancellationToken.None, true)).Returns(Task.CompletedTask);
+        var saved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        repository.Setup(x => x.TryRecordCheckSuccessAsync(result.CorrelationId, false, Now.UtcDateTime, default)).Returns(saved.Task);
+        repository.Setup(x => x.GetVerificationForCheckAsync(result.CorrelationId, default)).ReturnsAsync(verification);
+        publisher.Setup(x => x.PublishAsync(It.IsAny<VerifyNotEmployedCompleted>(), default, true)).Returns(Task.CompletedTask);
 
-        // Act
-        var processing = service.ProcessAsync(result, CancellationToken.None);
-
-        // Assert
+        var processing = service.ProcessAsync(result, default);
         publisher.VerifyNoOtherCalls();
-        saved.SetResult();
+        saved.SetResult(true);
         await processing;
-
-        publisher.Verify(x => x.PublishAsync(It.IsAny<VerifyNotEmployedCompleted>(), CancellationToken.None, true), Times.Once);
+        publisher.VerifyAll();
     }
 
     [Test]
-    public void ProcessAsync_PersistenceFailurePreventsPublishing()
+    public async Task ProcessAsync_RedeliveryCanPublishAfterTheFirstPublicationFails()
     {
-        // Arrange
+        repository.Setup(x => x.TryRecordCheckSuccessAsync(result.CorrelationId, false, Now.UtcDateTime, default)).ReturnsAsync(true);
+        repository.Setup(x => x.GetVerificationForCheckAsync(result.CorrelationId, default)).ReturnsAsync(verification);
+        var publishError = new InvalidOperationException("Service Bus unavailable");
+        publisher.SetupSequence(x => x.PublishAsync(It.IsAny<VerifyNotEmployedCompleted>(), default, true))
+            .ThrowsAsync(publishError)
+            .Returns(Task.CompletedTask);
+
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(() => service.ProcessAsync(result, default)), Is.SameAs(publishError));
+        await service.ProcessAsync(result, default);
+
+        publisher.Verify(x => x.PublishAsync(It.IsAny<VerifyNotEmployedCompleted>(), default, true), Times.Exactly(2));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ProcessAsync_PropagatesPersistenceFailuresWithoutPublishing(bool successfulResult)
+    {
         var failure = new InvalidOperationException("Save failed");
-        repository.Setup(x => x.GetVerificationForCheckAsync(result.CorrelationId, CancellationToken.None)).ReturnsAsync(verification);
-        repository.Setup(x => x.SaveChangesAsync(CancellationToken.None)).ThrowsAsync(failure);
+        if (successfulResult)
+        {
+            repository.Setup(x => x.TryRecordCheckSuccessAsync(result.CorrelationId, false, Now.UtcDateTime, default)).ThrowsAsync(failure);
+        }
+        else
+        {
+            result = result with { ErrorType = "EmploymentCheckFailed" };
+            repository.Setup(x => x.TryRecordCheckFailureAsync(result.CorrelationId, result.ErrorType, Now.UtcDateTime,
+                Now.UtcDateTime.AddDays(DelayDays), MaximumRetries, default)).ThrowsAsync(failure);
+        }
 
-        // Act and Assert
-        var thrown = Assert.ThrowsAsync<InvalidOperationException>(() => service.ProcessAsync(result, CancellationToken.None));
-
-        Assert.That(thrown, Is.SameAs(failure));
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(() => service.ProcessAsync(result, default)), Is.SameAs(failure));
         publisher.VerifyNoOtherCalls();
     }
 
     [Test]
-    public async Task ProcessAsync_PropagatesCancellationToken()
+    public async Task ProcessAsync_DoesNotPublishUnmatchedOrStaleSuccess()
     {
-        // Arrange
-        using var source = new CancellationTokenSource();
-        var token = source.Token;
-        repository.Setup(x => x.GetVerificationForCheckAsync(result.CorrelationId, token)).ReturnsAsync(verification);
-        repository.Setup(x => x.SaveChangesAsync(token)).Returns(Task.CompletedTask);
-        publisher.Setup(x => x.PublishAsync(It.IsAny<VerifyNotEmployedCompleted>(), token, true)).Returns(Task.CompletedTask);
+        repository.Setup(x => x.TryRecordCheckSuccessAsync(result.CorrelationId, false, Now.UtcDateTime, default)).ReturnsAsync(false);
 
-        // Act
-        await service.ProcessAsync(result, token);
+        await service.ProcessAsync(result, default);
 
-        // Assert
         repository.VerifyAll();
-        publisher.VerifyAll();
+        publisher.VerifyNoOtherCalls();
+    }
+
+    [TestCase(null, null, true)]
+    [TestCase(true, "EmploymentCheckFailed", true)]
+    [TestCase(false, "EmploymentCheckFailed", false)]
+    [TestCase(true, " ", true)]
+    public async Task ProcessAsync_PassesFailureAndRetryScheduleToRepositoryWithoutPublishing(bool? employed, string? errorType, bool recorded)
+    {
+        result = result with { EmploymentResult = employed, ErrorType = errorType };
+        var reason = string.IsNullOrWhiteSpace(errorType) ? "Missing or invalid employment check result" : errorType;
+        repository.Setup(x => x.TryRecordCheckFailureAsync(result.CorrelationId, reason, Now.UtcDateTime,
+            Now.UtcDateTime.AddDays(DelayDays), MaximumRetries, default)).ReturnsAsync(recorded);
+
+        await service.ProcessAsync(result, default);
+
+        repository.VerifyAll();
+        publisher.VerifyNoOtherCalls();
     }
 
     [Test]
@@ -178,50 +147,8 @@ public class EmploymentCheckCompletionServiceTests
     {
         using var source = new CancellationTokenSource();
         source.Cancel();
-
         Assert.ThrowsAsync<OperationCanceledException>(() => service.ProcessAsync(result, source.Token));
-
         repository.VerifyNoOtherCalls();
         publisher.VerifyNoOtherCalls();
-    }
-
-    [TestCase(null, null)]
-    [TestCase(true, "error")]
-    [TestCase(false, "error")]
-    [TestCase(true, " ")]
-    public async Task ProcessAsync_RecordsCheckFailureWithoutChangingVerificationOrPublishing(bool? employed, string? errorType)
-    {
-        // Arrange
-        result = result with { EmploymentResult = employed, ErrorType = errorType };
-        repository.Setup(x => x.GetVerificationForCheckAsync(result.CorrelationId, CancellationToken.None)).ReturnsAsync(verification);
-        repository.Setup(x => x.SaveChangesAsync(CancellationToken.None))
-            .Callback(() =>
-            {
-                Assert.That(check.Status, Is.EqualTo((byte)EmploymentCheckStatus.Failed));
-                Assert.That(check.FailureReason, Is.EqualTo(errorType));
-                Assert.That(check.ResponseTime, Is.EqualTo(Now.UtcDateTime));
-                Assert.That(verification.Detail.Status, Is.EqualTo(EmploymentVerificationStatus.InProgress));
-            })
-            .Returns(Task.CompletedTask);
-
-        // Act
-        await service.ProcessAsync(result, CancellationToken.None);
-
-        // Assert
-        repository.VerifyAll();
-        repository.Verify(x => x.SaveChangesAsync(CancellationToken.None), Times.Once);
-        publisher.VerifyNoOtherCalls();
-    }
-
-    [Test]
-    public async Task ProcessAsync_TruncatesFailureReasonToColumnLength()
-    {
-        result = result with { ErrorType = new string('x', 200) + "extra" };
-        repository.Setup(x => x.GetVerificationForCheckAsync(result.CorrelationId, CancellationToken.None)).ReturnsAsync(verification);
-        repository.Setup(x => x.SaveChangesAsync(CancellationToken.None)).Returns(Task.CompletedTask);
-
-        await service.ProcessAsync(result, CancellationToken.None);
-
-        Assert.That(check.FailureReason, Is.EqualTo(new string('x', 200)));
     }
 }
