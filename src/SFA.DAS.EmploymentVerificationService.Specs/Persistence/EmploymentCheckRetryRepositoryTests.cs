@@ -297,6 +297,7 @@ public sealed class EmploymentCheckRetryRepositoryTests
             Assert.That(scheduled.Detail.Status, Is.EqualTo(VerificationStatus.AwaitingRetry));
             Assert.That(scheduled.Detail.NextRetryTime, Is.EqualTo(due));
             Assert.That(scheduled.Detail.RetryCount, Is.EqualTo(retriesClaimed));
+            Assert.That(await repository.GetTerminalFailureForCheckAsync(checkCorrelationId, default), Is.Null);
             Assert.That(await repository.GetDueRetriesAsync(due.AddSeconds(-1), maximumRetries, 10, default), Is.Empty);
 
             var candidate = (await repository.GetDueRetriesAsync(due, maximumRetries, 10, default)).Single();
@@ -324,6 +325,21 @@ public sealed class EmploymentCheckRetryRepositoryTests
         Assert.That(await repository.TryClaimRetryAsync(verificationId, checkCorrelationId, possibleNextRetry,
             maximumRetries, default), Is.Null);
 
+        Assert.That(await repository.TryRecordCheckFailureAsync(checkCorrelationId, "Repeated failure", possibleNextRetry,
+            possibleNextRetry, maximumRetries, default), Is.False);
+        Assert.That(await repository.GetTerminalFailureForCheckAsync(CorrelationId(original), default), Is.Null);
+        Assert.That(await repository.GetTerminalFailureForInitialRequestAsync(original.Detail.ExternalCorrelationId, default), Is.Null);
+        var failure = await repository.GetTerminalFailureForCheckAsync(checkCorrelationId, default);
+        Assert.That(failure, Is.Not.Null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(failure!.CorrelationId, Is.EqualTo(original.Detail.ExternalCorrelationId));
+            Assert.That(failure.ULN, Is.EqualTo(original.UniqueLearnerNumber));
+            Assert.That(failure.ApprenticeshipId, Is.EqualTo(original.ApprenticeshipId));
+            Assert.That(failure.EmployerAccountIdentifier, Is.EqualTo(original.EmployerAccountId));
+            Assert.That(failure.FailureReason, Is.EqualTo("Failure 3"));
+        });
+
         var terminal = await LoadVerification(verificationId);
         Assert.That(terminal.Detail.Status, Is.EqualTo(VerificationStatus.Failed));
         Assert.That(terminal.Detail.RetryCount, Is.EqualTo(2));
@@ -332,6 +348,24 @@ public sealed class EmploymentCheckRetryRepositoryTests
             Is.All.EqualTo((byte)CheckStatus.Failed));
         Assert.That(terminal.LearnerEmploymentChecks.Select(check => check.Detail.FailureReason),
             Is.EquivalentTo(new[] { "Failure 1", "Failure 2", "Failure 3" }));
+    }
+
+    [Test]
+    public async Task InitialTerminalFailureCanBeLoadedByOriginalRequestCorrelation()
+    {
+        var original = await InsertVerification(VerificationStatus.InProgress, checkStatus: CheckStatus.InProgress);
+        await using var database = OpenContext();
+        var repository = new EmploymentCheckRepository(database);
+        Assert.That(await repository.GetTerminalFailureForInitialRequestAsync(original.Detail.ExternalCorrelationId, default), Is.Null);
+
+        var reason = new string('x', 201);
+        Assert.That(await repository.TryRecordCheckFailureAsync(CorrelationId(original), reason, Now, Now,
+            maximumRetries: 0, cancellationToken: default), Is.True);
+
+        var failure = await repository.GetTerminalFailureForInitialRequestAsync(original.Detail.ExternalCorrelationId, default);
+        Assert.That(failure, Is.Not.Null);
+        Assert.That(failure!.CorrelationId, Is.EqualTo(original.Detail.ExternalCorrelationId));
+        Assert.That(failure.FailureReason, Is.EqualTo(reason[..200]));
     }
 
     private static Guid CorrelationId(LearnerEmploymentVerification verification) =>

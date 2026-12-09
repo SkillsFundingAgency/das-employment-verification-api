@@ -23,6 +23,11 @@ public sealed class EmploymentCheckCompletionService(
             var recorded = await repository.TryRecordCheckFailureAsync(result.CorrelationId, failureReason, responseTime,
                 responseTime.AddDays(retryOptions.DelayDays), retryOptions.MaximumRetries, cancellationToken);
             logger.LogInformation("Employment check failure for {CorrelationId}. Applied {Applied}", result.CorrelationId, recorded);
+            // A redelivered result can recover a publication that failed after the SQL commit.
+            if (await repository.GetTerminalFailureForCheckAsync(result.CorrelationId, cancellationToken) is { } failure)
+            {
+                await publisher.PublishAsync(failure, cancellationToken);
+            }
             return;
         }
 

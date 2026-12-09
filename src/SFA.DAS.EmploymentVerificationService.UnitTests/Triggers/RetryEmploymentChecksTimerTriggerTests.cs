@@ -122,6 +122,7 @@ public class RetryEmploymentChecksTimerTriggerTests
                 EmploymentCheckRetryOptions.DefaultDelayDays))
             .AddScoped(_ => repository.Object)
             .AddScoped(_ => client.Object)
+            .AddScoped(_ => Mock.Of<IMessagePublisher>(MockBehavior.Strict))
             .BuildServiceProvider(validateScopes: true);
     }
 }

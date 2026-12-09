@@ -4,6 +4,7 @@ using NUnit.Framework;
 using SFA.DAS.EmploymentVerificationService.Application.Models;
 using SFA.DAS.EmploymentVerificationService.Application.Persistence;
 using SFA.DAS.EmploymentVerificationService.Application.Services;
+using SFA.DAS.EmploymentVerificationService.Messages.Learner.Events;
 
 namespace SFA.DAS.EmploymentVerificationService.Application.UnitTests.Services;
 
@@ -18,6 +19,7 @@ public class RetryEmploymentChecksServiceTests
 
     private Mock<IEmploymentCheckRepository> repository = null!;
     private Mock<IEmploymentCheckClient> client = null!;
+    private Mock<IMessagePublisher> publisher = null!;
     private Mock<TimeProvider> clock = null!;
     private RetryEmploymentChecksService service = null!;
 
@@ -26,9 +28,10 @@ public class RetryEmploymentChecksServiceTests
     {
         repository = new Mock<IEmploymentCheckRepository>(MockBehavior.Strict);
         client = new Mock<IEmploymentCheckClient>(MockBehavior.Strict);
+        publisher = new Mock<IMessagePublisher>(MockBehavior.Strict);
         clock = new Mock<TimeProvider>();
         clock.Setup(x => x.GetUtcNow()).Returns(Now);
-        service = new RetryEmploymentChecksService(repository.Object, client.Object,
+        service = new RetryEmploymentChecksService(repository.Object, client.Object, publisher.Object,
             new EmploymentCheckRetryOptions(MaximumRetries, DelayDays), clock.Object,
             NullLogger<RetryEmploymentChecksService>.Instance);
     }
@@ -100,10 +103,17 @@ public class RetryEmploymentChecksServiceTests
         client.Setup(x => x.SendAsync(request, default)).ThrowsAsync(new HttpRequestException(new string('x', 500)));
         repository.Setup(x => x.TryRecordCheckFailureAsync(request.CorrelationId, FailureReason, failureTime.UtcDateTime,
             failureTime.AddDays(DelayDays).UtcDateTime, MaximumRetries, default)).ReturnsAsync(true);
+        VerifyNotEmployedFailed? failure = null;
+        if (previousRetryCount == MaximumRetries - 1)
+        {
+            failure = new VerifyNotEmployedFailed { CorrelationId = candidate.ExternalCorrelationId, FailureReason = FailureReason };
+            publisher.Setup(x => x.PublishAsync(failure, default, true)).Returns(Task.CompletedTask);
+        }
+        repository.Setup(x => x.GetTerminalFailureForCheckAsync(request.CorrelationId, default)).ReturnsAsync(failure);
 
         await service.ProcessAsync(BatchSize, default);
 
-        // The repository applies the terminal outcome when the claim consumed the last retry.
+        publisher.VerifyAll();
         repository.VerifyAll();
         repository.VerifyNoOtherCalls();
         client.Verify(x => x.SendAsync(request, default), Times.Once);
@@ -125,6 +135,8 @@ public class RetryEmploymentChecksServiceTests
         {
             client.Setup(x => x.SendAsync(firstRequest, default)).ThrowsAsync(new HttpRequestException());
             ArrangeFailure(firstRequest).Returns(firstOutcome.Task);
+            repository.Setup(x => x.GetTerminalFailureForCheckAsync(firstRequest.CorrelationId, default))
+                .ReturnsAsync((VerifyNotEmployedFailed?)null);
         }
         else
         {

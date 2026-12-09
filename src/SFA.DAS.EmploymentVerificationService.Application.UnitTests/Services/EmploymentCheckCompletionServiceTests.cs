@@ -135,10 +135,42 @@ public class EmploymentCheckCompletionServiceTests
         var reason = string.IsNullOrWhiteSpace(errorType) ? "Missing or invalid employment check result" : errorType;
         repository.Setup(x => x.TryRecordCheckFailureAsync(result.CorrelationId, reason, Now.UtcDateTime,
             Now.UtcDateTime.AddDays(DelayDays), MaximumRetries, default)).ReturnsAsync(recorded);
+        repository.Setup(x => x.GetTerminalFailureForCheckAsync(result.CorrelationId, default))
+            .ReturnsAsync((VerifyNotEmployedFailed?)null);
 
         await service.ProcessAsync(result, default);
 
         repository.VerifyAll();
+        publisher.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task ProcessAsync_PublishesPersistedTerminalFailureAndReplaysItOnRedelivery()
+    {
+        result = result with { ErrorType = "EmploymentCheckFailed" };
+        var saved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        repository.SetupSequence(x => x.TryRecordCheckFailureAsync(result.CorrelationId, result.ErrorType, Now.UtcDateTime,
+            Now.UtcDateTime.AddDays(DelayDays), MaximumRetries, default)).Returns(saved.Task).ReturnsAsync(false);
+        var failure = new VerifyNotEmployedFailed
+        {
+            CorrelationId = verification.Detail.ExternalCorrelationId,
+            ULN = verification.UniqueLearnerNumber,
+            ApprenticeshipId = verification.ApprenticeshipId,
+            EmployerAccountIdentifier = verification.EmployerAccountId,
+            FailureReason = "Stored terminal failure"
+        };
+        repository.Setup(x => x.GetTerminalFailureForCheckAsync(result.CorrelationId, default)).ReturnsAsync(failure);
+        var publishError = new InvalidOperationException("Service Bus unavailable");
+        publisher.SetupSequence(x => x.PublishAsync(failure, default, true))
+            .ThrowsAsync(publishError).Returns(Task.CompletedTask);
+
+        var processing = service.ProcessAsync(result, default);
+        publisher.VerifyNoOtherCalls();
+        saved.SetResult(true);
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(async () => await processing), Is.SameAs(publishError));
+        await service.ProcessAsync(result, default);
+
+        publisher.Verify(x => x.PublishAsync(failure, default, true), Times.Exactly(2));
         publisher.VerifyNoOtherCalls();
     }
 

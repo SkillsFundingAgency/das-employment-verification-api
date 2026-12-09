@@ -7,6 +7,7 @@ namespace SFA.DAS.EmploymentVerificationService.Application.Services;
 public sealed class RetryEmploymentChecksService(
     IEmploymentCheckRepository repository,
     IEmploymentCheckClient client,
+    IMessagePublisher publisher,
     EmploymentCheckRetryOptions retryOptions,
     TimeProvider timeProvider,
     ILogger<RetryEmploymentChecksService> logger)
@@ -50,6 +51,10 @@ public sealed class RetryEmploymentChecksService(
 
             logger.LogWarning("Registration failure for retry check {CheckCorrelationId}. Reason {FailureReason}",
                 request.CorrelationId, reason);
+            if (await repository.GetTerminalFailureForCheckAsync(request.CorrelationId, cancellationToken) is { } failure)
+            {
+                await publisher.PublishAsync(failure, cancellationToken);
+            }
             return;
         }
 

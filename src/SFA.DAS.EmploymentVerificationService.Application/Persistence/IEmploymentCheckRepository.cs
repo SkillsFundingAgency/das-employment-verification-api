@@ -1,4 +1,5 @@
 using SFA.DAS.EmploymentVerificationService.Application.Models;
+using SFA.DAS.EmploymentVerificationService.Messages.Learner.Events;
 using SFA.DAS.EmploymentVerificationService.Models;
 
 namespace SFA.DAS.EmploymentVerificationService.Application.Persistence;
@@ -32,4 +33,7 @@ public interface IEmploymentCheckRepository
     /// </summary>
     Task<bool> TryRecordCheckFailureAsync(Guid checkCorrelationId, string? failureReason, DateTime utcNow,
         DateTime? nextRetryTime, byte maximumRetries, CancellationToken cancellationToken);
+
+    Task<VerifyNotEmployedFailed?> GetTerminalFailureForCheckAsync(Guid checkCorrelationId, CancellationToken cancellationToken);
+    Task<VerifyNotEmployedFailed?> GetTerminalFailureForInitialRequestAsync(Guid externalCorrelationId, CancellationToken cancellationToken);
 }

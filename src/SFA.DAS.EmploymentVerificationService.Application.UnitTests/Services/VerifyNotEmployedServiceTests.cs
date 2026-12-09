@@ -7,6 +7,7 @@ using SFA.DAS.EmploymentVerificationService.Application.Models;
 using SFA.DAS.EmploymentVerificationService.Application.Persistence;
 using SFA.DAS.EmploymentVerificationService.Application.Services;
 using SFA.DAS.EmploymentVerificationService.Messages.Learner.Commands;
+using SFA.DAS.EmploymentVerificationService.Messages.Learner.Events;
 using SFA.DAS.EmploymentVerificationService.Models;
 using CheckStatus = SFA.DAS.EmploymentVerificationService.Application.Models.EmploymentCheckStatus;
 
@@ -20,6 +21,7 @@ public class VerifyNotEmployedServiceTests
     private const byte MaximumRetries = 2;
     private Mock<IEmploymentCheckRepository> repository = null!;
     private Mock<IEmploymentCheckClient> client = null!;
+    private Mock<IMessagePublisher> publisher = null!;
     private EmploymentCheckRequestFactory factory = null!;
     private VerifyNotEmployedService service = null!;
     private VerifyNotEmployed command = null!;
@@ -29,10 +31,12 @@ public class VerifyNotEmployedServiceTests
     {
         repository = new Mock<IEmploymentCheckRepository>(MockBehavior.Strict);
         client = new Mock<IEmploymentCheckClient>(MockBehavior.Strict);
+        publisher = new Mock<IMessagePublisher>(MockBehavior.Strict);
         var clock = new Mock<TimeProvider>();
         clock.Setup(x => x.GetUtcNow()).Returns(Now);
         factory = new EmploymentCheckRequestFactory(clock.Object);
-        service = new VerifyNotEmployedService(repository.Object, factory, client.Object, new EmploymentCheckRetryOptions(MaximumRetries, DelayDays),
+        service = new VerifyNotEmployedService(repository.Object, factory, client.Object, publisher.Object,
+            new EmploymentCheckRetryOptions(MaximumRetries, DelayDays),
             clock.Object, NullLogger<VerifyNotEmployedService>.Instance);
         command = new VerifyNotEmployed
         {
@@ -105,10 +109,13 @@ public class VerifyNotEmployedServiceTests
     public async Task ProcessAsync_DoesNotResubmitExistingVerification()
     {
         repository.Setup(x => x.VerificationExists(command.CorrelationId, CancellationToken.None)).ReturnsAsync(true);
+        repository.Setup(x => x.GetTerminalFailureForInitialRequestAsync(command.CorrelationId, default))
+            .ReturnsAsync((VerifyNotEmployedFailed?)null);
 
         await service.ProcessAsync(command, CancellationToken.None);
 
         repository.Verify(x => x.VerificationExists(command.CorrelationId, CancellationToken.None), Times.Once);
+        repository.Verify(x => x.GetTerminalFailureForInitialRequestAsync(command.CorrelationId, default), Times.Once);
         repository.VerifyNoOtherCalls();
         client.VerifyNoOtherCalls();
     }
@@ -172,6 +179,8 @@ public class VerifyNotEmployedServiceTests
         var persistence = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         repository.Setup(x => x.TryRecordCheckFailureAsync(It.IsAny<Guid>(), reason, Now.UtcDateTime,
             Now.UtcDateTime.AddDays(DelayDays), MaximumRetries, default)).Returns(persistence.Task);
+        repository.Setup(x => x.GetTerminalFailureForCheckAsync(It.IsAny<Guid>(), default))
+            .ReturnsAsync((VerifyNotEmployedFailed?)null);
 
         var processing = service.ProcessAsync(command, default);
         Assert.That(processing.IsCompleted, Is.False);
@@ -184,6 +193,8 @@ public class VerifyNotEmployedServiceTests
         Assert.That(saved().Detail.RetryCount, Is.Zero);
 
         repository.Setup(x => x.VerificationExists(command.CorrelationId, default)).ReturnsAsync(true);
+        repository.Setup(x => x.GetTerminalFailureForInitialRequestAsync(command.CorrelationId, default))
+            .ReturnsAsync((VerifyNotEmployedFailed?)null);
         await service.ProcessAsync(command, default);
         client.Verify(x => x.SendAsync(It.IsAny<EmploymentCheckRequest>(), default), Times.Once);
         repository.Verify(x => x.SaveVerificationAsync(It.IsAny<LearnerEmploymentVerification>(), default), Times.Once);
@@ -204,6 +215,8 @@ public class VerifyNotEmployedServiceTests
         ArrangeInitialSubmission(exception);
         repository.Setup(x => x.TryRecordCheckFailureAsync(It.IsAny<Guid>(), $"Registration failed ({reason})",
             Now.UtcDateTime, Now.UtcDateTime.AddDays(DelayDays), MaximumRetries, default)).ReturnsAsync(true);
+        repository.Setup(x => x.GetTerminalFailureForCheckAsync(It.IsAny<Guid>(), default))
+            .ReturnsAsync((VerifyNotEmployedFailed?)null);
 
         await service.ProcessAsync(command, default);
 
@@ -229,6 +242,32 @@ public class VerifyNotEmployedServiceTests
             Now.UtcDateTime, Now.UtcDateTime.AddDays(DelayDays), MaximumRetries, default)).ThrowsAsync(error);
 
         Assert.That(Assert.ThrowsAsync<InvalidOperationException>(() => service.ProcessAsync(command, default)), Is.SameAs(error));
+        client.Verify(x => x.SendAsync(It.IsAny<EmploymentCheckRequest>(), default), Times.Once);
+    }
+
+    [Test]
+    public async Task ProcessAsync_RedeliveredCommandPublishesTerminalRegistrationFailureWithoutResubmitting()
+    {
+        const string reason = "Registration failed (HTTP 400)";
+        ArrangeInitialSubmission(new HttpRequestException("Rejected", null, HttpStatusCode.BadRequest));
+        var clock = new Mock<TimeProvider>();
+        clock.Setup(x => x.GetUtcNow()).Returns(Now);
+        service = new VerifyNotEmployedService(repository.Object, factory, client.Object, publisher.Object,
+            new EmploymentCheckRetryOptions(0, DelayDays), clock.Object, NullLogger<VerifyNotEmployedService>.Instance);
+        repository.Setup(x => x.TryRecordCheckFailureAsync(It.IsAny<Guid>(), reason, Now.UtcDateTime,
+            Now.UtcDateTime.AddDays(DelayDays), 0, default)).ReturnsAsync(true);
+        var failure = new VerifyNotEmployedFailed { CorrelationId = command.CorrelationId, FailureReason = reason };
+        repository.Setup(x => x.GetTerminalFailureForCheckAsync(It.IsAny<Guid>(), default)).ReturnsAsync(failure);
+        var publishError = new InvalidOperationException("Service Bus unavailable");
+        publisher.SetupSequence(x => x.PublishAsync(failure, default, true))
+            .ThrowsAsync(publishError).Returns(Task.CompletedTask);
+
+        Assert.That(Assert.ThrowsAsync<InvalidOperationException>(() => service.ProcessAsync(command, default)), Is.SameAs(publishError));
+        repository.Setup(x => x.VerificationExists(command.CorrelationId, default)).ReturnsAsync(true);
+        repository.Setup(x => x.GetTerminalFailureForInitialRequestAsync(command.CorrelationId, default)).ReturnsAsync(failure);
+        await service.ProcessAsync(command, default);
+
+        publisher.Verify(x => x.PublishAsync(failure, default, true), Times.Exactly(2));
         client.Verify(x => x.SendAsync(It.IsAny<EmploymentCheckRequest>(), default), Times.Once);
     }
 

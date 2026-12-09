@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using SFA.DAS.EmploymentVerificationService.Application.Models;
 using SFA.DAS.EmploymentVerificationService.Application.Persistence;
+using SFA.DAS.EmploymentVerificationService.Messages.Learner.Events;
 using SFA.DAS.EmploymentVerificationService.Models;
 using EmploymentCheckStatus = SFA.DAS.EmploymentVerificationService.Models.EmploymentCheckStatus;
 
@@ -35,6 +36,40 @@ public class EmploymentCheckRepository(EmploymentVerificationDbContext context) 
 
     public Task SaveChangesAsync(CancellationToken cancellationToken) =>
         context.SaveChangesAsync(cancellationToken);
+
+    public Task<VerifyNotEmployedFailed?> GetTerminalFailureForCheckAsync(Guid checkCorrelationId,
+        CancellationToken cancellationToken) =>
+        TerminalFailures(LatestFailedChecks().Where(check => check.Detail.CheckCorrelationId == checkCorrelationId))
+            .SingleOrDefaultAsync(cancellationToken);
+
+    public Task<VerifyNotEmployedFailed?> GetTerminalFailureForInitialRequestAsync(Guid externalCorrelationId,
+        CancellationToken cancellationToken) =>
+        TerminalFailures(LatestFailedChecks(), initialRequestCorrelationId: externalCorrelationId)
+            .SingleOrDefaultAsync(cancellationToken);
+
+    private IQueryable<VerifyNotEmployedFailed> TerminalFailures(IQueryable<LearnerEmploymentCheck> checks,
+        Guid? initialRequestCorrelationId = null)
+    {
+        var verifications = context.Set<EmploymentVerification>()
+            .Where(verification => verification.Status == EmploymentVerificationStatus.Failed);
+        if (initialRequestCorrelationId is { } correlationId)
+        {
+            verifications = verifications.Where(verification =>
+                verification.ExternalCorrelationId == correlationId && verification.RetryCount == 0);
+        }
+
+        return from verification in verifications
+               join learner in context.LearnerEmploymentVerifications on verification.Id equals learner.EmploymentVerificationId
+               join check in checks on verification.Id equals check.LearnerEmploymentVerificationId
+               select new VerifyNotEmployedFailed
+               {
+                   CorrelationId = verification.ExternalCorrelationId,
+                   ULN = learner.UniqueLearnerNumber,
+                   ApprenticeshipId = learner.ApprenticeshipId,
+                   EmployerAccountIdentifier = learner.EmployerAccountId,
+                   FailureReason = check.Detail.FailureReason ?? string.Empty
+               };
+    }
 
     public async Task<IReadOnlyList<EmploymentCheckRetryCandidate>> GetDueRetriesAsync(
         DateTime utcNow, byte maximumRetries, int batchSize, CancellationToken cancellationToken)

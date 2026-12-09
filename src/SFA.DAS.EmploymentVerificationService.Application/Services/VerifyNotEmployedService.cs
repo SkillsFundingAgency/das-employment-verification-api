@@ -10,6 +10,7 @@ public sealed class VerifyNotEmployedService(
     IEmploymentCheckRepository repository,
     EmploymentCheckRequestFactory requestFactory,
     IEmploymentCheckClient client,
+    IMessagePublisher publisher,
     EmploymentCheckRetryOptions retryOptions,
     TimeProvider timeProvider,
     ILogger<VerifyNotEmployedService> logger) : IVerifyNotEmployedService
@@ -20,6 +21,12 @@ public sealed class VerifyNotEmployedService(
 
         if (await repository.VerificationExists(command.CorrelationId, cancellationToken))
         {
+            if (await repository.GetTerminalFailureForInitialRequestAsync(command.CorrelationId, cancellationToken) is { } failure)
+            {
+                await publisher.PublishAsync(failure, cancellationToken);
+                return;
+            }
+
             logger.LogInformation("Existing request ignored for {CorrelationId}", command.CorrelationId);
             return;
         }
@@ -74,6 +81,10 @@ public sealed class VerifyNotEmployedService(
                 now.AddDays(retryOptions.DelayDays), retryOptions.MaximumRetries, cancellationToken);
             logger.LogWarning("Registration failure for check {CheckCorrelationId}. Reason {FailureReason}. Applied {Applied}",
                 request.CorrelationId, reason, recorded);
+            if (recorded && await repository.GetTerminalFailureForCheckAsync(request.CorrelationId, cancellationToken) is { } failure)
+            {
+                await publisher.PublishAsync(failure, cancellationToken);
+            }
             return;
         }
 
