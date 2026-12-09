@@ -3,6 +3,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
 using SFA.DAS.EmploymentVerificationService.Application.Models;
+using SFA.DAS.EmploymentVerificationService.Application.Services;
 using SFA.DAS.EmploymentVerificationService.Data;
 using SFA.DAS.EmploymentVerificationService.Models;
 using Check = SFA.DAS.EmploymentVerificationService.Models.EmploymentCheck;
@@ -262,6 +263,7 @@ public sealed class EmploymentCheckRetryRepositoryTests
         Assert.That(await repository.TryRecordCheckFailureAsync(correlationId, "Late failure", Now,
             Now, MaximumRetries, default), Is.False);
         Assert.That(await repository.TryRecordRegistrationAcceptedAsync(correlationId, default), Is.False);
+        Assert.That(await repository.GetDueRetriesAsync(Now.AddDays(30), MaximumRetries, 10, default), Is.Empty);
 
         var after = await LoadVerification(original.EmploymentVerificationId);
         var check = after.LearnerEmploymentChecks.Single().Detail;
@@ -274,27 +276,62 @@ public sealed class EmploymentCheckRetryRepositoryTests
     }
 
     [Test]
-    public async Task ThirdRetryIsAllowedAndFourthRetryIsRejected()
+    public async Task DefaultPolicySchedulesTwoRetriesAndMakesTheThirdFailureTerminal()
     {
-        var original = await InsertVerification(VerificationStatus.AwaitingRetry, Now, retryCount: 2);
+        const byte maximumRetries = EmploymentCheckRetryOptions.DefaultMaximumRetries;
+        const int delayDays = EmploymentCheckRetryOptions.DefaultDelayDays;
+        var original = await InsertVerification(VerificationStatus.InProgress, checkStatus: CheckStatus.InProgress);
+        var verificationId = original.EmploymentVerificationId;
+        var checkCorrelationId = CorrelationId(original);
+        var failureTime = Now;
         await using var database = OpenContext();
         var repository = new EmploymentCheckRepository(database);
-        var retry = await Claim(repository, original);
 
-        Assert.That(retry, Is.Not.Null);
-        Assert.That(await repository.TryRecordCheckFailureAsync(CorrelationId(original), "Old failure", Now, Now, MaximumRetries, default), Is.False);
-        Assert.That(await repository.TryRecordRegistrationAcceptedAsync(CorrelationId(original), default), Is.False);
-        Assert.That(await repository.TryRecordRegistrationAcceptedAsync(retry!.CorrelationId, default), Is.True);
-        var accepted = await LoadVerification(original.EmploymentVerificationId);
-        Assert.That(accepted.Detail.Status, Is.EqualTo(VerificationStatus.InProgress));
-        Assert.That(accepted.LearnerEmploymentChecks.Single(check => check.Detail.CheckCorrelationId == retry.CorrelationId).Detail.ResponseTime, Is.Null);
+        for (var retriesClaimed = 0; retriesClaimed < 2; retriesClaimed++)
+        {
+            var due = failureTime.AddDays(delayDays);
+            Assert.That(await repository.TryRecordCheckFailureAsync(checkCorrelationId, $"Failure {retriesClaimed + 1}",
+                failureTime, due, maximumRetries, default), Is.True);
 
-        Assert.That(await repository.TryRecordCheckFailureAsync(retry.CorrelationId, "Final failure", Now, Now, MaximumRetries, default), Is.True);
-        Assert.That(await repository.TryClaimRetryAsync(original.EmploymentVerificationId, retry.CorrelationId, Now, MaximumRetries, default), Is.Null);
-        var after = await LoadVerification(original.EmploymentVerificationId);
-        Assert.That(after.Detail.Status, Is.EqualTo(VerificationStatus.Failed));
-        Assert.That(after.Detail.RetryCount, Is.EqualTo(MaximumRetries));
-        Assert.That(after.Detail.NextRetryTime, Is.Null);
+            var scheduled = await LoadVerification(verificationId);
+            Assert.That(scheduled.Detail.Status, Is.EqualTo(VerificationStatus.AwaitingRetry));
+            Assert.That(scheduled.Detail.NextRetryTime, Is.EqualTo(due));
+            Assert.That(scheduled.Detail.RetryCount, Is.EqualTo(retriesClaimed));
+            Assert.That(await repository.GetDueRetriesAsync(due.AddSeconds(-1), maximumRetries, 10, default), Is.Empty);
+
+            var candidate = (await repository.GetDueRetriesAsync(due, maximumRetries, 10, default)).Single();
+            var retry = await repository.TryClaimRetryAsync(candidate.VerificationId, candidate.FailedCheckCorrelationId,
+                due, maximumRetries, default);
+            Assert.That(retry, Is.Not.Null);
+            Assert.That(retry!.NumberOfAttempts, Is.EqualTo(retriesClaimed + 2));
+            Assert.That(await repository.TryRecordRegistrationAcceptedAsync(checkCorrelationId, default), Is.False);
+            checkCorrelationId = retry.CorrelationId;
+            Assert.That(await repository.TryRecordRegistrationAcceptedAsync(checkCorrelationId, default), Is.True);
+
+            var accepted = await LoadVerification(verificationId);
+            var currentCheck = accepted.LearnerEmploymentChecks.Single(check => check.Detail.CheckCorrelationId == checkCorrelationId).Detail;
+            Assert.That(accepted.Detail.Status, Is.EqualTo(VerificationStatus.InProgress));
+            Assert.That(accepted.Detail.RetryCount, Is.EqualTo(retriesClaimed + 1));
+            Assert.That(currentCheck.RequestTime, Is.EqualTo(due));
+            Assert.That(currentCheck.ResponseTime, Is.Null);
+            failureTime = due.AddDays(1);
+        }
+
+        var possibleNextRetry = failureTime.AddDays(delayDays);
+        Assert.That(await repository.TryRecordCheckFailureAsync(checkCorrelationId, "Failure 3", failureTime,
+            possibleNextRetry, maximumRetries, default), Is.True);
+        Assert.That(await repository.GetDueRetriesAsync(possibleNextRetry, maximumRetries, 10, default), Is.Empty);
+        Assert.That(await repository.TryClaimRetryAsync(verificationId, checkCorrelationId, possibleNextRetry,
+            maximumRetries, default), Is.Null);
+
+        var terminal = await LoadVerification(verificationId);
+        Assert.That(terminal.Detail.Status, Is.EqualTo(VerificationStatus.Failed));
+        Assert.That(terminal.Detail.RetryCount, Is.EqualTo(2));
+        Assert.That(terminal.Detail.NextRetryTime, Is.Null);
+        Assert.That(terminal.LearnerEmploymentChecks.Select(check => check.Detail.Status),
+            Is.All.EqualTo((byte)CheckStatus.Failed));
+        Assert.That(terminal.LearnerEmploymentChecks.Select(check => check.Detail.FailureReason),
+            Is.EquivalentTo(new[] { "Failure 1", "Failure 2", "Failure 3" }));
     }
 
     private static Guid CorrelationId(LearnerEmploymentVerification verification) =>

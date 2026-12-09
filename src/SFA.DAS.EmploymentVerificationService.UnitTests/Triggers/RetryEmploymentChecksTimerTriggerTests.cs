@@ -32,12 +32,14 @@ public class RetryEmploymentChecksTimerTriggerTests
         using var provider = BuildServices(configured);
         using var scope = provider.CreateScope();
         var trigger = ActivatorUtilities.CreateInstance<RetryEmploymentChecksTimerTrigger>(scope.ServiceProvider);
-        repository.Setup(x => x.GetDueRetriesAsync(It.IsAny<DateTime>(), 3, expected, cancellation.Token))
+        repository.Setup(x => x.GetDueRetriesAsync(It.IsAny<DateTime>(),
+                EmploymentCheckRetryOptions.DefaultMaximumRetries, expected, cancellation.Token))
             .ReturnsAsync([]);
 
         await trigger.Run(new TimerInfo { IsPastDue = true }, cancellation.Token);
 
-        repository.Verify(x => x.GetDueRetriesAsync(It.IsAny<DateTime>(), 3, expected, cancellation.Token), Times.Once);
+        repository.Verify(x => x.GetDueRetriesAsync(It.IsAny<DateTime>(),
+            EmploymentCheckRetryOptions.DefaultMaximumRetries, expected, cancellation.Token), Times.Once);
         repository.VerifyNoOtherCalls();
         client.VerifyNoOtherCalls();
     }
@@ -49,11 +51,13 @@ public class RetryEmploymentChecksTimerTriggerTests
         using var scope = provider.CreateScope();
         var trigger = ActivatorUtilities.CreateInstance<RetryEmploymentChecksTimerTrigger>(scope.ServiceProvider);
         var error = new InvalidOperationException("Retry processing failed");
-        repository.Setup(x => x.GetDueRetriesAsync(It.IsAny<DateTime>(), 3, 50, default)).ThrowsAsync(error);
+        repository.Setup(x => x.GetDueRetriesAsync(It.IsAny<DateTime>(),
+            EmploymentCheckRetryOptions.DefaultMaximumRetries, 50, default)).ThrowsAsync(error);
 
         Assert.That(Assert.ThrowsAsync<InvalidOperationException>(() => trigger.Run(new TimerInfo(), default)),
             Is.SameAs(error));
-        repository.Verify(x => x.GetDueRetriesAsync(It.IsAny<DateTime>(), 3, 50, default), Times.Once);
+        repository.Verify(x => x.GetDueRetriesAsync(It.IsAny<DateTime>(),
+            EmploymentCheckRetryOptions.DefaultMaximumRetries, 50, default), Times.Once);
     }
 
     [Test]

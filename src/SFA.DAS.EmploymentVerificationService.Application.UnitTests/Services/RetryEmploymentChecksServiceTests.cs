@@ -11,7 +11,7 @@ namespace SFA.DAS.EmploymentVerificationService.Application.UnitTests.Services;
 public class RetryEmploymentChecksServiceTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 8, 12, 0, 0, TimeSpan.Zero);
-    private const byte MaximumRetries = 2;
+    private const byte MaximumRetries = 4;
     private const int DelayDays = 4;
     private const int BatchSize = 10;
     private const string FailureReason = "Registration failed (Unknown)";
@@ -31,6 +31,16 @@ public class RetryEmploymentChecksServiceTests
         service = new RetryEmploymentChecksService(repository.Object, client.Object,
             new EmploymentCheckRetryOptions(MaximumRetries, DelayDays), clock.Object,
             NullLogger<RetryEmploymentChecksService>.Instance);
+    }
+
+    [Test]
+    public void RetryOptions_DefaultToTwoRetriesAndThirtyDays()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(EmploymentCheckRetryOptions.DefaultMaximumRetries, Is.EqualTo(2));
+            Assert.That(EmploymentCheckRetryOptions.DefaultDelayDays, Is.EqualTo(30));
+        });
     }
 
     [Test]
