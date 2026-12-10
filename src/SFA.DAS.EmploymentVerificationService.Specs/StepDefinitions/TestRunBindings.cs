@@ -16,6 +16,7 @@ public sealed class TestRunBindings(TestSession scenario)
             .SetBasePath(AppContext.BaseDirectory)
             .AddJsonFile("appSettings.json")
             .AddJsonFile("appSettings.Development.json", optional: true)
+            .AddEnvironmentVariables()
             .Build();
     }
 

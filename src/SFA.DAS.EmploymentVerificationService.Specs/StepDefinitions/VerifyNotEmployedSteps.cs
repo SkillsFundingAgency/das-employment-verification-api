@@ -115,19 +115,13 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
         });
     }
 
-    private IQueryable<LearnerEmploymentVerification> VerificationQuery() =>
-        scenario.DataContext.LearnerEmploymentVerifications.AsNoTracking()
-            .Include(verification => verification.Detail)
-            .Include(verification => verification.LearnerEmploymentChecks).ThenInclude(check => check.Detail)
-            .Where(verification => verification.Detail.ExternalCorrelationId == scenario.Command.CorrelationId);
-
-    private Task<LearnerEmploymentVerification> LoadVerificationAsync() => VerificationQuery().SingleAsync();
+    private Task<LearnerEmploymentVerification> LoadVerificationAsync() => scenario.VerificationQuery().SingleAsync();
 
     private Task<LearnerEmploymentVerification> WaitForVerification(
         string expected, Func<LearnerEmploymentVerification, bool> matches) =>
         scenario.WaitFor(expected, async cancellationToken =>
         {
-            var verification = await VerificationQuery().SingleOrDefaultAsync(cancellationToken);
+            var verification = await scenario.VerificationQuery().SingleOrDefaultAsync(cancellationToken);
             return verification is not null && matches(verification) ? verification : null;
         });
 
