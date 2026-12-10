@@ -81,13 +81,14 @@ public sealed class TestSession : IAsyncDisposable
         DataContext = new EmploymentVerificationDbContext(databaseOptions);
     }
 
-    public async Task RunRetryAsync(CancellationToken cancellationToken = default)
+    public async Task RunRetryAsync(CancellationToken cancellationToken = default, bool expectDueVerification = true)
     {
         await using var database = new EmploymentVerificationDbContext(databaseOptions);
         var repository = new EmploymentCheckRepository(database);
         var due = await repository.GetDueRetriesAsync(clock.GetUtcNow().UtcDateTime, RetryOptions.MaximumRetries, 2, cancellationToken);
-        Assert.That(due.Select(candidate => candidate.ExternalCorrelationId), Is.EqualTo(new[] { Command.CorrelationId }),
-            "The isolated database must have exactly one eligible verification, owned by this scenario.");
+        var expected = expectDueVerification ? new[] { Command.CorrelationId } : Array.Empty<Guid>();
+        Assert.That(due.Select(candidate => candidate.ExternalCorrelationId), Is.EqualTo(expected),
+            "The isolated database must contain exactly the expected scenario-owned retry candidates.");
 
         using var http = new HttpClient();
         using var host = new HostBuilder().UseEnvironment(Environments.Development).Build();
