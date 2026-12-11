@@ -53,17 +53,10 @@ public sealed class TestSession : IAsyncDisposable
 
     public void Start(IConfiguration configuration)
     {
-        if (!configuration.GetValue<bool>("EvsSpecsUseIsolatedInfrastructure"))
-        {
-            Assert.Ignore("Set EvsSpecsUseIsolatedInfrastructure=true after confirming dedicated Service Bus routing and SQL.");
-        }
-
         var connection = Required(configuration, "DasSharedServiceBusConnection");
-        var topic = Required(configuration, "DasSharedServiceBusTopicName");
+        var topic = MessagingInfrastructureOptions.Read(configuration).TopicName;
         var outputTopic = configuration["VerifyNotEmployedCompletedTopicName"] ?? topic;
         var outcomeSubscription = configuration["EvsSpecsOutcomeSubscription"] ?? CompletionSubscription;
-        Required(configuration, "EvsQueueName");
-        Required(configuration, "EvsSubscriptionName");
         var sql = Required(configuration, "ConnectionStrings:EmploymentVerificationConnectionString");
         ValidateDatabase(sql);
         RetryOptions = new EmploymentCheckRetryOptions(
@@ -121,16 +114,14 @@ public sealed class TestSession : IAsyncDisposable
         await transaction.CommitAsync(cancellationToken);
     }
 
-    public void SetRegistrationResponses(params int[] statusCodes) => SetRegistrationResponses(Api, statusCodes);
-
-    internal static void SetRegistrationResponses(WireMockServer api, params int[] statusCodes)
+    public void SetRegistrationResponses(params int[] statusCodes)
     {
         ArgumentOutOfRangeException.ThrowIfZero(statusCodes.Length);
-        api.ResetMappings();
+        Api.ResetMappings();
         var sequence = Guid.NewGuid().ToString();
         for (var index = 0; index < statusCodes.Length; index++)
         {
-            var mapping = api.Given(Request.Create().WithPath(RegistrationPath).UsingPost()).InScenario(sequence);
+            var mapping = Api.Given(Request.Create().WithPath(RegistrationPath).UsingPost()).InScenario(sequence);
             if (index > 0)
             {
                 mapping.WhenStateIs(index.ToString());
@@ -143,12 +134,10 @@ public sealed class TestSession : IAsyncDisposable
         }
     }
 
-    public IReadOnlyList<(Guid CheckCorrelationId, JsonElement Body, int StatusCode)> RegistrationPosts() => RegistrationPosts(Api);
-
-    internal static IReadOnlyList<(Guid CheckCorrelationId, JsonElement Body, int StatusCode)> RegistrationPosts(WireMockServer api)
+    public IReadOnlyList<(Guid CheckCorrelationId, JsonElement Body, int StatusCode)> RegistrationPosts()
     {
         var posts = new List<(Guid, JsonElement, int)>();
-        foreach (var entry in api.LogEntries)
+        foreach (var entry in Api.LogEntries)
         {
             if (entry.RequestMessage is not { Path: RegistrationPath, Method: "POST", Body: { } body }
                 || entry.ResponseMessage?.StatusCode is not { } status)

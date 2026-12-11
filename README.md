@@ -122,32 +122,43 @@ There are seven scenarios:
 | PV2-4413 Jira criteria | First and second failed attempts, retry after 30 days, and third failed attempt |
 | PV2-4413 regression | Registration fails on the final retry with HTTP 503 |
 
-Specs reads `appSettings.json`, optional `appSettings.Development.json`, and environment variables in that order. Set the following in the test shell, or use the corresponding JSON keys in the optional local file. Keep credentials out of source control.
+Specs reads `appSettings.json` and the optional `appSettings.Development.json` from the test output directory, then applies environment variables as overrides. The Specs project copies the JSON files to the output when present. Configure Specs separately from Functions `local.settings.json`. Set the following in the test shell or use the corresponding JSON keys in the optional local file. Keep credentials out of source control.
 
 | Environment variable | Value |
 |---|---|
 | `ConnectionStrings__EmploymentVerificationConnectionString` | The same acceptance database as Functions `SqlConnectionString` |
 | `DasSharedServiceBusConnection` | Connection for the same Service Bus namespace with the Specs permissions above |
-| `DasSharedServiceBusTopicName`, `EvsQueueName`, `EvsSubscriptionName` | The same input route as the Functions host |
+| `DasSharedServiceBusTopicName` | Optional. Defaults to `bundle-1` when absent. An empty or whitespace-only value is invalid. If overridden, use the topic that forwards EVS input messages to the Functions queue. |
 | `VerifyNotEmployedCompletedTopicName` | The same output topic as the host. Specs falls back to the input topic when unset |
 | `EvsSpecsOutcomeSubscription` | The approved observer capturing both outcomes. Set this when using a subscription other than the default |
-| `EvsSpecsUseIsolatedInfrastructure` | Set to `true` only after verifying SQL isolation, Service Bus routing, and exclusive use of the EVS queue |
 
 Run from the repository root in the test shell. Use one runner process because the scenarios all bind port 5221. The filter selects the two acceptance feature classes, and the run settings disable NUnit workers.
 
 ```powershell
-$env:EvsSpecsUseIsolatedInfrastructure = 'true'
 dotnet test src/SFA.DAS.EmploymentVerificationService.Specs -c Release --filter 'FullyQualifiedName~VerifyThatALearnerIsNotEmployedFeature|FullyQualifiedName~RetryFailedEmploymentChecksFeature' -- RunConfiguration.MaxCpuCount=1 NUnit.NumberOfTestWorkers=0
-Remove-Item Env:EvsSpecsUseIsolatedInfrastructure
 ```
 
 In Visual Studio Test Explorer, run the seven scenarios individually with the same environment and the local host running.
+
+Each scenario uses a fresh correlation ID. On teardown, Specs deletes the matching verification and its linked checks in a transaction, including after a failed step. If the test process is forcibly terminated, teardown may not run. Use the scenario correlation ID to identify leftover rows in the local database. The acceptance scenarios use the database deployed during local setup.
 
 ### Retry scenarios
 
 The retry policy defaults to **2 retries** and **30 days**. Both settings are configurable via `EmploymentCheckRetry__MaximumRetries` and `EmploymentCheckRetry__DelayDays`. Keep both processes on the defaults for this suite, which asserts the two-retry, 30-day policy. The timer schedule and batch size are configured separately through `EmploymentCheckRetrySchedule` and `EmploymentCheckRetryBatchSize` (default 50).
 
 On a failed attempt with retries remaining, the verification becomes `AwaitingRetry`. A successful claim sets it to `RetryInProgress` while the new registration is attempted. Specs asserts the stored 30-day schedule first. `MakeRetryDueAsync` changes the due time only for the current scenario's `AwaitingRetry` verification and commits only when one row matches. `RunRetryAsync` checks the expected eligible candidates and directly invokes the retry service for one item. **No 30-day wait or running timer is required.**
+
+### Timer configuration and testing
+
+The Functions timer uses the six-field NCRONTAB setting `EmploymentCheckRetrySchedule`. The example `0 */5 * * * *` runs every five minutes. `EmploymentCheckRetryBatchSize` defaults to 50 and must be positive. Keep `AzureWebJobs.RetryEmploymentChecksTimerTrigger.Disabled=true` throughout the acceptance suite so the timer cannot claim work intended for a scenario.
+
+Run the existing timer unit tests without a Functions host or Service Bus connection.
+
+```powershell
+dotnet test src/SFA.DAS.EmploymentVerificationService.UnitTests -c Release --filter 'FullyQualifiedName~RetryEmploymentChecksTimerTriggerTests'
+```
+
+For a separate timer smoke test, use an isolated database, an approved test route and an Employment Check API test endpoint. Enable the timer in that host, use a short test schedule and seed one eligible `AwaitingRetry` verification. Verify from the host logs and SQL that the timer picks up the due row and the retry registers a new check. Restore the normal schedule and disable the timer before returning to the acceptance setup.
 
 ### Local tests without Service Bus
 
@@ -156,11 +167,13 @@ Run these separately from the acceptance suite:
 ```powershell
 dotnet test src/SFA.DAS.EmploymentVerificationService.Application.UnitTests -c Release
 dotnet test src/SFA.DAS.EmploymentVerificationService.UnitTests -c Release
-dotnet test src/SFA.DAS.EmploymentVerificationService.Specs -c Release --filter 'TestCategory=SpecsInfrastructure'
-dotnet test src/SFA.DAS.EmploymentVerificationService.Specs -c Release --filter 'TestCategory=SqlRepository'
 ```
 
-`SpecsInfrastructure` runs the WireMock checks. Before running `SqlRepository`, set `EvsRepositoryTestSqlConnection` in the test shell to an isolated local SQL Server or LocalDB instance where the fixture can create and drop its own temporary database. The fixture skips when that variable is unset.
+## Deployment and handover
+
+The [Azure Pipelines definition](azure-pipelines.yml) builds the Functions package and SQL DACPAC. The [deployment job](pipeline-templates/job/deploy.yml) deploys the DACPAC before the Functions package. Confirm that the release applies the lookup seeds before enabling retry processing. Review any possible data loss flagged by the DACPAC before using the pipeline override.
+
+For each environment, record the SQL target, Functions storage, Service Bus topic and queue route, and the outcome subscription rules if acceptance testing will be run there. Verify the Functions identity has the required access. Configure the environment's `EmploymentCheckApiUrl` and `EmploymentCheckApiScope` for authenticated API calls outside Development. Record the timer enablement, schedule, batch size and retry policy, and check startup logs for trigger binding errors. Share setting names and ownership with the team and keep credentials in the environment's secret store.
 
 ## Troubleshooting
 
@@ -171,4 +184,3 @@ dotnet test src/SFA.DAS.EmploymentVerificationService.Specs -c Release --filter 
 | Storage connection fails | Start Azurite and match its ports to `AzureWebJobsStorage`. |
 | Functions host starts but commands are not processed | Check trigger startup, queue name, Listen permissions, competing consumers, subscription forwarding, and the two `EvsMessages` type matches. |
 | Specs times out waiting for `VerifyNotEmployedFailed` | Verify `EvsFailed` on the selected observer, its output topic, and the Specs Listen permission. A completion-only observer cannot see failed events. |
-| Acceptance scenarios are skipped | Verify the test process inherited `EvsSpecsUseIsolatedInfrastructure=true` after the isolation checks. |
