@@ -6,13 +6,13 @@ using SFA.DAS.EmploymentVerificationService.Models;
 
 namespace SFA.DAS.EmploymentVerificationService.Application.Services;
 
-public sealed class VerifyNotEmployedService(
+public sealed class EmploymentRegistrationService(
     IEmploymentCheckRepository repository,
     EmploymentCheckRequestFactory requestFactory,
     IEmploymentCheckClient client,
-    ILogger<VerifyNotEmployedService> logger) : IVerifyNotEmployedService
+    ILogger<EmploymentRegistrationService> logger) : IEmploymentRegistrationService
 {
-    public async Task ProcessAsync(VerifyNotEmployed command, CancellationToken cancellationToken)
+    public async Task ProcessAsync(VerifyEmploymentCommandBase command, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -33,7 +33,7 @@ public sealed class VerifyNotEmployedService(
                 StartDate = startDate,
                 DurationInDays = durationInDays,
                 Reference = command.Reference,
-                Type = EmploymentVerificationType.NonEmployment,
+                Type = request.VerificationType,
                 Status = EmploymentVerificationStatus.InProgress
             },
             UniqueLearnerNumber = command.ULN,

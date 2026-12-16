@@ -15,6 +15,7 @@ public sealed class MessagingInfrastructureOptions
     // These two CLR names contain no LIKE wildcard characters. Preserve the deployed SQL.
     public static readonly string SqlFilter =
         $"[{ServiceBusMessageHeaders.EnclosedMessageTypes}] LIKE '%{typeof(VerifyNotEmployed).FullName}%' OR " +
+        $"[{ServiceBusMessageHeaders.EnclosedMessageTypes}] LIKE '%{typeof(VerifyEmployed).FullName}%' OR " +
         $"[{ServiceBusMessageHeaders.EnclosedMessageTypes}] LIKE '%{typeof(EmploymentCheckCompletedEvent).FullName}%'";
 
     public static MessagingInfrastructureOptions Read(IConfiguration configuration)

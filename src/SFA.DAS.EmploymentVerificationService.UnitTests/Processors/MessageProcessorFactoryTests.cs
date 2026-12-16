@@ -20,12 +20,23 @@ public class MessageProcessorFactoryTests
     [SetUp]
     public void SetUp()
     {
-        command = new VerifyNotEmployedProcessor(Mock.Of<IVerifyNotEmployedService>(MockBehavior.Strict));
+        command = new VerifyNotEmployedProcessor(Mock.Of<IEmploymentRegistrationService>(MockBehavior.Strict));
         completion = new EmploymentCheckCompletedEventProcessor(Mock.Of<IEmploymentCheckCompletionService>(MockBehavior.Strict));
         provider = new Mock<IServiceProvider>(MockBehavior.Strict);
         provider.Setup(x => x.GetService(typeof(VerifyNotEmployedProcessor))).Returns(command);
         provider.Setup(x => x.GetService(typeof(EmploymentCheckCompletedEventProcessor))).Returns(completion);
         factory = new MessageProcessorFactory(provider.Object);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void GetProcessor_SelectsVerifyEmployed(bool assemblyQualified)
+    {
+        var employed = new VerifyEmployedProcessor(Mock.Of<IEmploymentRegistrationService>(MockBehavior.Strict));
+        provider.Setup(x => x.GetService(typeof(VerifyEmployedProcessor))).Returns(employed);
+        var name = assemblyQualified ? typeof(VerifyEmployed).AssemblyQualifiedName : typeof(VerifyEmployed).FullName;
+
+        Assert.That(factory.GetProcessor(Message(name)), Is.SameAs(employed));
     }
 
     [TestCase(false)]

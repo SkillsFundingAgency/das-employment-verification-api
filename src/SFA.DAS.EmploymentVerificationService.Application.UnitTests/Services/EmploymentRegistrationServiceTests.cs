@@ -11,14 +11,16 @@ using CheckStatus = SFA.DAS.EmploymentVerificationService.Application.Models.Emp
 
 namespace SFA.DAS.EmploymentVerificationService.Application.UnitTests.Services;
 
-[TestFixture]
-public class VerifyNotEmployedServiceTests
+[TestFixture(typeof(VerifyNotEmployed), EmploymentVerificationType.NonEmployment)]
+[TestFixture(typeof(VerifyEmployed), EmploymentVerificationType.Employment)]
+public class EmploymentRegistrationServiceTests<TCommand>(EmploymentVerificationType expectedType)
+    where TCommand : VerifyEmploymentCommandBase, new()
 {
     private Mock<IEmploymentCheckRepository> repository = null!;
     private Mock<IEmploymentCheckClient> client = null!;
     private EmploymentCheckRequestFactory factory = null!;
-    private VerifyNotEmployedService service = null!;
-    private VerifyNotEmployed command = null!;
+    private EmploymentRegistrationService service = null!;
+    private TCommand command = null!;
 
     [SetUp]
     public void SetUp()
@@ -28,8 +30,8 @@ public class VerifyNotEmployedServiceTests
         var clock = new Mock<TimeProvider>();
         clock.Setup(x => x.GetUtcNow()).Returns(new DateTimeOffset(2026, 10, 29, 12, 0, 0, TimeSpan.Zero));
         factory = new EmploymentCheckRequestFactory(clock.Object);
-        service = new VerifyNotEmployedService(repository.Object, factory, client.Object, NullLogger<VerifyNotEmployedService>.Instance);
-        command = new VerifyNotEmployed
+        service = new EmploymentRegistrationService(repository.Object, factory, client.Object, NullLogger<EmploymentRegistrationService>.Instance);
+        command = new TCommand
         {
             CorrelationId = Guid.NewGuid(),
             ULN = 1234567890,
@@ -74,7 +76,7 @@ public class VerifyNotEmployedServiceTests
         Assert.Multiple(() =>
         {
             Assert.That(verification.Detail.ExternalCorrelationId, Is.EqualTo(command.CorrelationId));
-            Assert.That(verification.Detail.Type, Is.EqualTo(EmploymentVerificationType.NonEmployment));
+            Assert.That(verification.Detail.Type, Is.EqualTo(expectedType));
             Assert.That(verification.Detail.Status, Is.EqualTo(EmploymentVerificationStatus.InProgress));
             Assert.That(verification.Detail.StartDate, Is.EqualTo(DateOnly.FromDateTime(command.StartDate)));
             Assert.That(verification.Detail.DurationInDays, Is.EqualTo(expectedDuration));
@@ -86,6 +88,7 @@ public class VerifyNotEmployedServiceTests
             Assert.That(link.EmployerAccountId, Is.EqualTo(command.EmployerAccountIdentifier));
             Assert.That(check.CheckCorrelationId, Is.Not.EqualTo(command.CorrelationId).And.Not.EqualTo(Guid.Empty));
             Assert.That(sent!.CorrelationId, Is.EqualTo(check.CheckCorrelationId));
+            Assert.That(sent.VerificationType, Is.EqualTo(expectedType));
             Assert.That(sent.EndDate, Is.EqualTo(command.StartDate.AddDays(expectedDuration)));
             Assert.That(check.StartDate, Is.EqualTo(verification.Detail.StartDate));
             Assert.That(check.EndDate, Is.EqualTo(DateOnly.FromDateTime(sent.EndDate)));

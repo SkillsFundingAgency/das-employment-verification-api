@@ -29,6 +29,7 @@ public class MessagingInfrastructureOptionsTests
             Assert.That(options.SubscriptionName, Is.EqualTo("evs-subscription"));
             Assert.That(MessagingInfrastructureOptions.SqlFilter, Is.EqualTo(
                 $"[NServiceBus.EnclosedMessageTypes] LIKE '%{typeof(VerifyNotEmployed).FullName}%' OR " +
+                $"[NServiceBus.EnclosedMessageTypes] LIKE '%{typeof(VerifyEmployed).FullName}%' OR " +
                 $"[NServiceBus.EnclosedMessageTypes] LIKE '%{typeof(EmploymentCheckCompletedEvent).FullName}%'"));
         });
     }

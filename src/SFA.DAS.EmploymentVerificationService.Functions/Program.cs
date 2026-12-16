@@ -12,6 +12,7 @@ var builder = FunctionsApplication.CreateBuilder(args);
 
 builder.Services.AddApplication();
 builder.Services.AddScoped<VerifyNotEmployedProcessor>();
+builder.Services.AddScoped<VerifyEmployedProcessor>();
 builder.Services.AddScoped<EmploymentCheckCompletedEventProcessor>();
 builder.Services.AddScoped<IMessageProcessorFactory, MessageProcessorFactory>();
 builder.Services.AddData(builder.Configuration);

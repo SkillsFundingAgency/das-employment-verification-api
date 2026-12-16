@@ -13,6 +13,7 @@ public sealed class MessageProcessorFactory : IMessageProcessorFactory
         new ReadOnlyDictionary<string, Type>(new Dictionary<string, Type>(StringComparer.Ordinal)
         {
             [typeof(VerifyNotEmployed).FullName!] = typeof(VerifyNotEmployedProcessor),
+            [typeof(VerifyEmployed).FullName!] = typeof(VerifyEmployedProcessor),
             [typeof(EmploymentCheckCompletedEvent).FullName!] = typeof(EmploymentCheckCompletedEventProcessor)
         });
 

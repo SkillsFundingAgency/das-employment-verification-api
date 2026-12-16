@@ -13,6 +13,8 @@ using NUnit.Framework;
 using SFA.DAS.EmploymentVerificationService.Application.Models;
 using SFA.DAS.EmploymentVerificationService.Infrastructure.Clients;
 
+using SFA.DAS.EmploymentVerificationService.Models;
+
 namespace SFA.DAS.EmploymentVerificationService.UnitTests.Clients;
 
 [TestFixture]
@@ -47,18 +49,31 @@ public class EmploymentCheckClientTests
             NullLogger<EmploymentCheckClient>.Instance, credential.Object);
         request = new EmploymentCheckRequest(Guid.NewGuid(), 1234567890, 123, 456, "not-sent",
             new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
-            new DateTime(2026, 3, 2, 0, 0, 0, DateTimeKind.Utc), 1, 1, DateTime.UtcNow);
+            new DateTime(2026, 3, 2, 0, 0, 0, DateTimeKind.Utc), 1, 1, DateTime.UtcNow, EmploymentVerificationType.NonEmployment);
     }
 
     [TearDown]
     public void TearDown() => http.Dispose();
 
-    [TestCase(null, 123L)]
-    [TestCase(456L, (long)int.MaxValue)]
-    public async Task SendAsync_PostsMappedRequestWithoutAuthenticationInDevelopment(long? apprenticeshipId, long accountId)
+    [Test]
+    public void SendAsync_RejectsUnsupportedVerificationTypeBeforeSending()
+    {
+        request = request with { VerificationType = (EmploymentVerificationType)99 };
+
+        Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.SendAsync(request, CancellationToken.None));
+
+        handler.VerifyNoOtherCalls();
+        credential.VerifyNoOtherCalls();
+    }
+
+    [TestCase(null, 123L, EmploymentVerificationType.NonEmployment, "VerifyNotEmployed")]
+    [TestCase(456L, 123L, EmploymentVerificationType.Employment, "VerifyEmployed")]
+    [TestCase(456L, (long)int.MaxValue, EmploymentVerificationType.NonEmployment, "VerifyNotEmployed")]
+    public async Task SendAsync_PostsMappedRequestWithoutAuthenticationInDevelopment(
+        long? apprenticeshipId, long accountId, EmploymentVerificationType type, string expectedCheckType)
     {
         // Arrange
-        request = request with { EmployerAccountIdentifier = accountId, ApprenticeshipId = apprenticeshipId };
+        request = request with { VerificationType = type, EmployerAccountIdentifier = accountId, ApprenticeshipId = apprenticeshipId };
         HttpRequestMessage outgoing = null!;
         string bodyText = null!;
         send.Returns(async (HttpRequestMessage message, CancellationToken token) =>
@@ -87,7 +102,7 @@ public class EmploymentCheckClientTests
             Assert.That(body.EnumerateObject().Select(x => x.Name), Is.EquivalentTo(new[]
                 { "correlationId", "checkType", "uln", "apprenticeshipAccountId", "apprenticeshipId", "minDate", "maxDate" }));
             Assert.That(body.GetProperty("correlationId").GetGuid(), Is.EqualTo(request.CorrelationId));
-            Assert.That(body.GetProperty("checkType").GetString(), Is.EqualTo("VerifyNotEmployed"));
+            Assert.That(body.GetProperty("checkType").GetString(), Is.EqualTo(expectedCheckType));
             Assert.That(body.GetProperty("uln").GetInt64(), Is.EqualTo(request.ULN));
             Assert.That(body.GetProperty("apprenticeshipAccountId").GetInt32(), Is.EqualTo(accountId));
             Assert.That(body.GetProperty("apprenticeshipId").Deserialize<long?>(), Is.EqualTo(apprenticeshipId));
