@@ -67,6 +67,51 @@
         "sharedManagementResourceGroup": {
             "type": "string"
         },
+        "sqlConnectionString": {
+            "type": "securestring"
+        },
+        "dasSharedServiceBusConnection": {
+            "type": "securestring"
+        },
+        "dasSharedServiceBusTopicName": {
+            "type": "string"
+        },
+        "verifyNotEmployedCompletedTopicName": {
+            "type": "string"
+        },
+        "serviceBusSetupEnabled": {
+            "type": "string"
+        },
+        "evsQueueName": {
+            "type": "string"
+        },
+        "evsSubscriptionName": {
+            "type": "string"
+        },
+        "employmentCheckApiUrl": {
+            "type": "string"
+        },
+        "employmentCheckApiScope": {
+            "type": "string"
+        },
+        "databaseName": {
+            "type": "string"
+        },
+        "sharedSQLServerName": {
+            "type": "string"
+        },
+        "elasticPoolName": {
+            "type": "string",
+            "defaultValue": ""
+        },
+        "databaseSkuName": {
+            "type": "string",
+            "defaultValue": "S0"
+        },
+        "databaseTier": {
+            "type": "string",
+            "defaultValue": "Standard"
+        },
         "utcValue": {
             "type": "string",
             "defaultValue": "[utcNow()]"
@@ -91,6 +136,66 @@
             "location": "[parameters('resourceGroupLocation')]",
             "tags": "[parameters('tags')]",
             "properties": {}
+        },
+        {
+            "apiVersion": "2021-04-01",
+            "name": "[concat(parameters('databaseName'), '-', parameters('utcValue'))]",
+            "type": "Microsoft.Resources/deployments",
+            "resourceGroup": "[parameters('sharedEnvResourceGroup')]",
+            "properties": {
+                "mode": "Incremental",
+                "templateLink": {
+                    "uri": "[concat(variables('deploymentUrlBase'),'sql-database.json')]",
+                    "contentVersion": "1.0.0.0"
+                },
+                "parameters": {
+                    "databaseName": {
+                        "value": "[parameters('databaseName')]"
+                    },
+                    "sqlServerName": {
+                        "value": "[parameters('sharedSQLServerName')]"
+                    },
+                    "elasticPoolName": {
+                        "value": "[parameters('elasticPoolName')]"
+                    },
+                    "databaseSkuName": {
+                        "value": "[parameters('databaseSkuName')]"
+                    },
+                    "databaseTier": {
+                        "value": "[parameters('databaseTier')]"
+                    },
+                    "logAnalyticsSubscriptionId": {
+                        "value": "[parameters('logAnalyticsSubscriptionId')]"
+                    },
+                    "logAnalyticsResourceGroup": {
+                        "value": "[parameters('sharedManagementResourceGroup')]"
+                    },
+                    "logAnalyticsWorkspaceName": {
+                        "value": "[parameters('logAnalyticsWorkspaceName')]"
+                    }
+                }
+            }
+        },
+        {
+            "apiVersion": "2021-04-01",
+            "name": "[concat(parameters('subnetObject').name, '-sql-firewall-rule-', parameters('utcValue'))]",
+            "resourceGroup": "[parameters('sharedEnvResourceGroup')]",
+            "type": "Microsoft.Resources/deployments",
+            "properties": {
+                "mode": "Incremental",
+                "templateLink": {
+                    "uri": "[concat(variables('deploymentUrlBase'), 'sql-server-firewall-rules.json')]",
+                    "contentVersion": "1.0.0.0"
+                },
+                "parameters": {
+                    "serverName": {
+                        "value": "[parameters('sharedSQLServerName')]"
+                    },
+                    "subnetResourceIdList": {
+                        "value": "[createArray(reference(concat(parameters('subnetObject').name, '-', parameters('utcValue'))).outputs.SubnetResourceId.value)]"
+                    }
+                }
+            }
         },
         {
             "apiVersion": "2021-04-01",
@@ -302,6 +407,46 @@
                             {
                                 "name": "LoggingRedisKey",
                                 "value": "[parameters('loggingRedisKey')]"
+                            },
+                            {
+                                "name": "AZURE_FUNCTIONS_ENVIRONMENT",
+                                "value": "[parameters('environmentName')]"
+                            },
+                            {
+                                "name": "SqlConnectionString",
+                                "value": "[parameters('sqlConnectionString')]"
+                            },
+                            {
+                                "name": "DasSharedServiceBusConnection",
+                                "value": "[parameters('dasSharedServiceBusConnection')]"
+                            },
+                            {
+                                "name": "DasSharedServiceBusTopicName",
+                                "value": "[parameters('dasSharedServiceBusTopicName')]"
+                            },
+                            {
+                                "name": "VerifyNotEmployedCompletedTopicName",
+                                "value": "[parameters('verifyNotEmployedCompletedTopicName')]"
+                            },
+                            {
+                                "name": "ServiceBusSetupEnabled",
+                                "value": "[parameters('serviceBusSetupEnabled')]"
+                            },
+                            {
+                                "name": "EvsQueueName",
+                                "value": "[parameters('evsQueueName')]"
+                            },
+                            {
+                                "name": "EvsSubscriptionName",
+                                "value": "[parameters('evsSubscriptionName')]"
+                            },
+                            {
+                                "name": "EmploymentCheckApiUrl",
+                                "value": "[parameters('employmentCheckApiUrl')]"
+                            },
+                            {
+                                "name": "EmploymentCheckApiScope",
+                                "value": "[parameters('employmentCheckApiScope')]"
                             }
                         ]
                     }
