@@ -50,14 +50,32 @@ public sealed class EmploymentCheckCompletionService(
         await repository.SaveChangesAsync(cancellationToken);
         logger.LogInformation("Employment check result persisted for {CorrelationId}", result.CorrelationId);
 
-        await publisher.PublishAsync(new VerifyNotEmployedCompleted
+        switch (verification.Detail.Type)
         {
-            CorrelationId = verification.Detail.ExternalCorrelationId,
-            ULN = verification.UniqueLearnerNumber,
-            ApprenticeshipId = verification.ApprenticeshipId,
-            EmployerAccountIdentifier = verification.EmployerAccountId,
-            NotEmployed = !employed
-        }, cancellationToken);
-        logger.LogInformation("VerifyNotEmployedCompleted event published for {CorrelationId}", result.CorrelationId);
+            case EmploymentVerificationType.NonEmployment:
+                await publisher.PublishAsync(new VerifyNotEmployedCompleted
+                {
+                    CorrelationId = verification.Detail.ExternalCorrelationId,
+                    ULN = verification.UniqueLearnerNumber,
+                    ApprenticeshipId = verification.ApprenticeshipId,
+                    EmployerAccountIdentifier = verification.EmployerAccountId,
+                    NotEmployed = !employed
+                }, cancellationToken);
+                logger.LogInformation("VerifyNotEmployedCompleted event published for {CorrelationId}", result.CorrelationId);
+                break;
+            case EmploymentVerificationType.Employment:
+                await publisher.PublishAsync(new VerifyEmploymentCompleted
+                {
+                    CorrelationId = verification.Detail.ExternalCorrelationId,
+                    ULN = verification.UniqueLearnerNumber,
+                    ApprenticeshipId = verification.ApprenticeshipId,
+                    EmployerAccountIdentifier = verification.EmployerAccountId,
+                    Employed = employed
+                }, cancellationToken);
+                logger.LogInformation("VerifyEmploymentCompleted event published for {CorrelationId}", result.CorrelationId);
+                break;
+            default:
+                throw new InvalidOperationException($"Unsupported verification type: {verification.Detail.Type}.");
+        }
     }
 }
