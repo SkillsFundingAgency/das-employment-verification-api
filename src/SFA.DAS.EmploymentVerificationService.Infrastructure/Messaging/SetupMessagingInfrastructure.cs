@@ -72,9 +72,16 @@ public sealed class SetupMessagingInfrastructure(
         if (requiredRule is null)
             throw new InvalidOperationException(
                 $"Subscription '{route.TopicName}/{route.SubscriptionName}' is missing required SQL filter rule '{MessagingInfrastructureOptions.RuleName}'. Configure it before starting EVS.");
-        if (requiredRule.Filter is not SqlRuleFilter filter || filter.SqlExpression != MessagingInfrastructureOptions.SqlFilter || requiredRule.Action is not null)
+        if (requiredRule.Filter is not SqlRuleFilter filter || filter.GetType() != typeof(SqlRuleFilter) ||
+            filter.Parameters.Count != 0 || requiredRule.Action is not null)
             throw new InvalidOperationException(
-                $"Subscription '{route.TopicName}/{route.SubscriptionName}' rule '{MessagingInfrastructureOptions.RuleName}' must use SQL filter '{MessagingInfrastructureOptions.SqlFilter}' with no rule action. Correct the rule before starting EVS.");
+                $"Subscription '{route.TopicName}/{route.SubscriptionName}' rule '{MessagingInfrastructureOptions.RuleName}' must use a plain SQL filter without parameters or a rule action. Correct the rule before starting EVS.");
+
+        if (filter.SqlExpression != MessagingInfrastructureOptions.SqlFilter)
+        {
+            requiredRule.Filter = new SqlRuleFilter(MessagingInfrastructureOptions.SqlFilter);
+            await client.UpdateRuleAsync(route.TopicName, route.SubscriptionName, requiredRule, cancellationToken);
+        }
 
         // Remove the default rule
         if (defaultRule is not null)
