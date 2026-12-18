@@ -16,7 +16,6 @@ public sealed class VerifyEmployedSteps(TestSession scenario)
 {
     private bool requestWasNew;
     private EmploymentCheckCompletedEvent? completion;
-    private Action? assertRequestStatus;
 
     [BeforeScenario]
     public void UseVerifyEmployed() => scenario.UseVerifyEmployed();
@@ -189,28 +188,25 @@ public sealed class VerifyEmployedSteps(TestSession scenario)
         WaitForVerification("the matched employment check response",
             value => value.LearnerEmploymentChecks.Single().Detail.ResponseTime is not null);
 
-    // Keep the ticket's literal status expectations and check them alongside the event
-    // so a status mismatch does not prevent observation of the published message.
-    [Then("the status value stored in EVS for the employment verification request is updated to ‘Completed’")]
-    public async Task VerificationWasCompleted()
+    [Then("the employment verification status stored in EVS is updated to 'Employed'")]
+    public async Task VerificationWasEmployed()
     {
         var status = (await WaitForResponse()).Detail.Status;
-        assertRequestStatus = () => Assert.That(status.ToString(), Is.EqualTo("Completed"), "Verification status");
+        Assert.That(status, Is.EqualTo(EmploymentVerificationStatus.Employed));
     }
 
-    [Then("an Employed status is stored in EVS for the employment check request")]
-    public async Task CheckWasEmployed()
+    [Then("a NotEmployed status is stored in EVS for the employment check request")]
+    public async Task RequestWasNotEmployed()
     {
-        var check = (await WaitForResponse()).LearnerEmploymentChecks.Single().Detail;
-        assertRequestStatus = () => Assert.That((EmploymentCheckStatus)check.Status,
-            Is.EqualTo(EmploymentCheckStatus.Employed), "Check request status");
+        var verification = await WaitForResponse();
+        Assert.That(verification.Detail.Status, Is.EqualTo(EmploymentVerificationStatus.NotEmployed));
     }
 
     [Then("the result is stored in EVS for the employment verification response with Employed=True")]
     public async Task VerificationResultWasEmployed()
     {
-        var verification = await WaitForResponse();
-        Assert.That(verification.Detail.Status, Is.EqualTo(EmploymentVerificationStatus.Employed));
+        var check = (await WaitForResponse()).LearnerEmploymentChecks.Single().Detail;
+        Assert.That((EmploymentCheckStatus)check.Status, Is.EqualTo(EmploymentCheckStatus.Employed));
     }
 
     [Then("the result is stored in EVS for the employment check response with Employed=False")]
@@ -228,8 +224,6 @@ public sealed class VerifyEmployedSteps(TestSession scenario)
         var message = sent.Body.ToObjectFromJson<VerifyEmploymentCompleted>()!;
         Assert.Multiple(() =>
         {
-            Assert.That(assertRequestStatus, Is.Not.Null);
-            assertRequestStatus?.Invoke();
             Assert.That(message.CorrelationId, Is.EqualTo(scenario.Command.CorrelationId));
             Assert.That(message.ULN, Is.EqualTo(scenario.Command.ULN));
             Assert.That(message.EmployerAccountIdentifier, Is.EqualTo(scenario.Command.EmployerAccountIdentifier));

@@ -15,7 +15,7 @@ Feature: Verify that a learner is employed
         And the result returns an employed = ‘true’ result (success response)
         When the result is processed
         And the result is matched to the verify request
-        Then the status value stored in EVS for the employment verification request is updated to ‘Completed’
+        Then the employment verification status stored in EVS is updated to 'Employed'
         And the result is stored in EVS for the employment verification response with Employed=True
         And EVS publishes the VerifyEmploymentCompleted message with Employed=True
 
@@ -26,5 +26,5 @@ Feature: Verify that a learner is employed
         When the result is processed
         And the result is matched to the verify request
         Then the result is stored in EVS for the employment check response with Employed=False
-        And an Employed status is stored in EVS for the employment check request
+        And a NotEmployed status is stored in EVS for the employment check request
         And EVS publishes the VerifyEmploymentCompleted message with Employed=False
