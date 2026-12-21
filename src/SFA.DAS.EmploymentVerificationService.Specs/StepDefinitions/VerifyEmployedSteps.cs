@@ -11,7 +11,7 @@ using EmploymentCheckStatus = SFA.DAS.EmploymentVerificationService.Models.Emplo
 namespace SFA.DAS.EmploymentVerificationService.Specs.StepDefinitions;
 
 [Binding]
-[Scope(Tag = "VerifyEmployed")]
+[Scope(Feature = "Verify that a learner is employed")]
 public sealed class VerifyEmployedSteps(TestSession scenario)
 {
     private bool requestWasNew;

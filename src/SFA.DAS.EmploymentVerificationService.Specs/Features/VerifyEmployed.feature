@@ -1,4 +1,3 @@
-@VerifyEmployed
 Feature: Verify that a learner is employed
 
     Scenario: Receive employment check request - new request
