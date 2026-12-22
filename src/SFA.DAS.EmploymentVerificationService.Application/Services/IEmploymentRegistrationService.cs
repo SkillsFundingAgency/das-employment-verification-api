@@ -2,7 +2,7 @@ using SFA.DAS.EmploymentVerificationService.Messages.Learner.Commands;
 
 namespace SFA.DAS.EmploymentVerificationService.Application.Services;
 
-public interface IVerifyNotEmployedService
+public interface IEmploymentRegistrationService
 {
-    Task ProcessAsync(VerifyNotEmployed command, CancellationToken cancellationToken);
+    Task ProcessAsync(VerifyEmploymentCommandBase command, CancellationToken cancellationToken);
 }

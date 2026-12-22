@@ -10,7 +10,7 @@ public static class ServiceCollectionExtensions
     {
         services.AddSingleton<TimeProvider>(TimeProvider.System);
         services.AddScoped<EmploymentCheckRequestFactory>();
-        services.AddScoped<IVerifyNotEmployedService, VerifyNotEmployedService>();
+        services.AddScoped<IEmploymentRegistrationService, EmploymentRegistrationService>();
         services.AddScoped<IEmploymentCheckCompletionService, EmploymentCheckCompletionService>();
 
         return services;

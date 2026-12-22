@@ -7,6 +7,8 @@ using Microsoft.Extensions.Logging;
 using SFA.DAS.EmploymentVerificationService.Application.Models;
 using SFA.DAS.EmploymentVerificationService.Application.Services;
 
+using SFA.DAS.EmploymentVerificationService.Models;
+
 namespace SFA.DAS.EmploymentVerificationService.Infrastructure.Clients;
 
 public sealed class EmploymentCheckClient(
@@ -22,6 +24,12 @@ public sealed class EmploymentCheckClient(
         var body = new RegisterCheckRequest
         {
             CorrelationId = request.CorrelationId,
+            CheckType = request.VerificationType switch
+            {
+                EmploymentVerificationType.NonEmployment => "VerifyNotEmployed",
+                EmploymentVerificationType.Employment => "VerifyEmployed",
+                _ => throw new ArgumentOutOfRangeException(nameof(request), request.VerificationType, "Unsupported verification type.")
+            },
             Uln = request.ULN,
             ApprenticeshipAccountId = checked((int)request.EmployerAccountIdentifier),
             ApprenticeshipId = request.ApprenticeshipId,
@@ -53,7 +61,7 @@ public sealed class EmploymentCheckClient(
     {
         public Guid CorrelationId { get; set; }
 
-        public string CheckType { get; set; } = "VerifyNotEmployed";
+        public required string CheckType { get; init; }
 
         public long Uln { get; set; }
 

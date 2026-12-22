@@ -39,6 +39,7 @@ public class EmploymentCheckCompletionServiceTests
             Detail = new EmploymentVerification
             {
                 ExternalCorrelationId = Guid.NewGuid(),
+                Type = EmploymentVerificationType.NonEmployment,
                 Status = EmploymentVerificationStatus.InProgress
             },
             UniqueLearnerNumber = 1234567890,
@@ -50,13 +51,17 @@ public class EmploymentCheckCompletionServiceTests
             new DateTime(2026, 3, 3, 12, 0, 0, DateTimeKind.Utc), null);
     }
 
-    [TestCase(false, true, EmploymentCheckStatus.NotEmployed, EmploymentVerificationStatus.NotEmployed)]
-    [TestCase(true, false, EmploymentCheckStatus.Employed, EmploymentVerificationStatus.Employed)]
+    [TestCase(EmploymentVerificationType.NonEmployment, false, true, EmploymentCheckStatus.NotEmployed, EmploymentVerificationStatus.NotEmployed)]
+    [TestCase(EmploymentVerificationType.NonEmployment, true, false, EmploymentCheckStatus.Employed, EmploymentVerificationStatus.Employed)]
+    [TestCase(EmploymentVerificationType.Employment, false, false, EmploymentCheckStatus.NotEmployed, EmploymentVerificationStatus.NotEmployed)]
+    [TestCase(EmploymentVerificationType.Employment, true, true, EmploymentCheckStatus.Employed, EmploymentVerificationStatus.Employed)]
     public async Task ProcessAsync_RecordsResultAndPublishesMappedMessage(
-        bool employed, bool notEmployed, EmploymentCheckStatus expectedCheckStatus,
+        EmploymentVerificationType type, bool employed, bool expectedEventValue,
+        EmploymentCheckStatus expectedCheckStatus,
         EmploymentVerificationStatus expectedVerificationStatus)
     {
         // Arrange
+        verification.Detail.Type = type;
         result = result with { EmploymentResult = employed };
         repository.Setup(x => x.GetVerificationForCheckAsync(check.CheckCorrelationId, CancellationToken.None)).ReturnsAsync(verification);
         repository.Setup(x => x.SaveChangesAsync(CancellationToken.None))
@@ -66,13 +71,27 @@ public class EmploymentCheckCompletionServiceTests
                 Assert.That(verification.Detail.Status, Is.EqualTo(expectedVerificationStatus));
             })
             .Returns(Task.CompletedTask);
-        publisher.Setup(x => x.PublishAsync(It.Is<VerifyNotEmployedCompleted>(message =>
-            message.CorrelationId == verification.Detail.ExternalCorrelationId &&
-            message.CorrelationId != result.CorrelationId &&
-            message.ULN == verification.UniqueLearnerNumber &&
-            message.ApprenticeshipId == verification.ApprenticeshipId &&
-            message.EmployerAccountIdentifier == verification.EmployerAccountId &&
-            message.NotEmployed == notEmployed), CancellationToken.None, true)).Returns(Task.CompletedTask);
+
+        if (type == EmploymentVerificationType.NonEmployment)
+        {
+            publisher.Setup(x => x.PublishAsync(It.Is<VerifyNotEmployedCompleted>(message =>
+                message.CorrelationId == verification.Detail.ExternalCorrelationId &&
+                message.CorrelationId != result.CorrelationId &&
+                message.ULN == verification.UniqueLearnerNumber &&
+                message.ApprenticeshipId == verification.ApprenticeshipId &&
+                message.EmployerAccountIdentifier == verification.EmployerAccountId &&
+                message.NotEmployed == expectedEventValue), CancellationToken.None, true)).Returns(Task.CompletedTask);
+        }
+        else
+        {
+            publisher.Setup(x => x.PublishAsync(It.Is<VerifyEmploymentCompleted>(message =>
+                message.CorrelationId == verification.Detail.ExternalCorrelationId &&
+                message.CorrelationId != result.CorrelationId &&
+                message.ULN == verification.UniqueLearnerNumber &&
+                message.ApprenticeshipId == verification.ApprenticeshipId &&
+                message.EmployerAccountIdentifier == verification.EmployerAccountId &&
+                message.Employed == expectedEventValue), CancellationToken.None, true)).Returns(Task.CompletedTask);
+        }
 
         // Act
         await service.ProcessAsync(result, CancellationToken.None);
@@ -81,6 +100,19 @@ public class EmploymentCheckCompletionServiceTests
         repository.VerifyAll();
         repository.Verify(x => x.SaveChangesAsync(CancellationToken.None), Times.Once);
         publisher.VerifyAll();
+    }
+
+    [Test]
+    public void ProcessAsync_RejectsUnsupportedTypeAfterSavingWithoutPublishing()
+    {
+        verification.Detail.Type = (EmploymentVerificationType)99;
+        repository.Setup(x => x.GetVerificationForCheckAsync(result.CorrelationId, CancellationToken.None)).ReturnsAsync(verification);
+        repository.Setup(x => x.SaveChangesAsync(CancellationToken.None)).Returns(Task.CompletedTask);
+
+        Assert.ThrowsAsync<InvalidOperationException>(() => service.ProcessAsync(result, CancellationToken.None));
+
+        repository.Verify(x => x.SaveChangesAsync(CancellationToken.None), Times.Once);
+        publisher.VerifyNoOtherCalls();
     }
 
     [Test]

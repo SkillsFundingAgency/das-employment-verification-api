@@ -1,3 +1,5 @@
+using SFA.DAS.EmploymentVerificationService.Models;
+
 namespace SFA.DAS.EmploymentVerificationService.Application.Models;
 
 public sealed record EmploymentCheckRequest(
@@ -10,4 +12,5 @@ public sealed record EmploymentCheckRequest(
     DateTime EndDate,
     int NumberOfAttempts,
     byte Status,
-    DateTime CreatedOn);
+    DateTime CreatedOn,
+    EmploymentVerificationType VerificationType);

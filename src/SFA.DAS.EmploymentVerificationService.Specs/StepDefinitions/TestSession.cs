@@ -28,13 +28,17 @@ public sealed class TestSession : IAsyncDisposable
     public ServiceBusMessagePublisher Publisher { get; private set; } = null!;
     public EmploymentVerificationDbContext DataContext { get; private set; } = null!;
     public Guid? CheckCorrelationId { get; set; }
-    public VerifyNotEmployed Command { get; } = new()
+    public VerifyEmploymentCommandBase Command { get; private set; } = CreateCommand<VerifyNotEmployed>("PV2-4341");
+
+    public void UseVerifyEmployed() => Command = CreateCommand<VerifyEmployed>("PV2-4342");
+
+    private static T CreateCommand<T>(string ticket) where T : VerifyEmploymentCommandBase, new() => new T
     {
         CorrelationId = Guid.NewGuid(),
         ULN = 1234567890,
         EmployerAccountIdentifier = 456,
         ApprenticeshipId = 789,
-        Reference = "PV2-4341 acceptance scenario",
+        Reference = $"{ticket} acceptance scenario",
         StartDate = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
         DurationInDays = 30
     };
@@ -87,7 +91,8 @@ public sealed class TestSession : IAsyncDisposable
         }
     }
 
-    public async Task<ServiceBusReceivedMessage?> FindCompletion(CancellationToken cancellationToken)
+    public async Task<ServiceBusReceivedMessage?> FindCompletion<T>(CancellationToken cancellationToken)
+        where T : EmploymentVerificationEventBase
     {
         // Peek so this run never locks, settles, or removes another scenario's completion.
         const int batchSize = 100;
@@ -98,8 +103,8 @@ public sealed class TestSession : IAsyncDisposable
             {
                 nextCompletionSequence = message.SequenceNumber + 1;
                 if (message.ApplicationProperties.TryGetValue(ServiceBusMessageHeaders.EnclosedMessageTypes, out var type) &&
-                    Equals(type, typeof(VerifyNotEmployedCompleted).AssemblyQualifiedName) &&
-                    message.Body.ToObjectFromJson<VerifyNotEmployedCompleted>()?.CorrelationId == Command.CorrelationId)
+                    Equals(type, typeof(T).AssemblyQualifiedName) &&
+                    message.Body.ToObjectFromJson<T>()?.CorrelationId == Command.CorrelationId)
                 {
                     return message;
                 }

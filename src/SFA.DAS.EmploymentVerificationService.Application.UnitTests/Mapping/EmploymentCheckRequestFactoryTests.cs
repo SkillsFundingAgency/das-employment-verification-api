@@ -3,11 +3,14 @@ using NUnit.Framework;
 using SFA.DAS.EmploymentVerificationService.Application.Mapping;
 using SFA.DAS.EmploymentVerificationService.Application.Models;
 using SFA.DAS.EmploymentVerificationService.Messages.Learner.Commands;
+using EmploymentVerificationType = SFA.DAS.EmploymentVerificationService.Models.EmploymentVerificationType;
 
 namespace SFA.DAS.EmploymentVerificationService.Application.UnitTests.Mapping;
 
-[TestFixture]
-public class EmploymentCheckRequestFactoryTests
+[TestFixture(typeof(VerifyNotEmployed), EmploymentVerificationType.NonEmployment)]
+[TestFixture(typeof(VerifyEmployed), EmploymentVerificationType.Employment)]
+public class EmploymentCheckRequestFactoryTests<TCommand>(EmploymentVerificationType expectedType)
+    where TCommand : VerifyEmploymentCommandBase, new()
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 29, 12, 34, 56, TimeSpan.Zero);
     private EmploymentCheckRequestFactory factory = null!;
@@ -25,7 +28,7 @@ public class EmploymentCheckRequestFactoryTests
     public void Create_UsesEffectiveDuration(int duration)
     {
         // Arrange
-        var command = new VerifyNotEmployed
+        var command = new TCommand
         {
             StartDate = new DateTime(2026, 1, 20, 9, 30, 0, DateTimeKind.Utc),
             DurationInDays = duration
@@ -46,7 +49,7 @@ public class EmploymentCheckRequestFactoryTests
     public void Create_SetsInitialStatusAndAttemptCount()
     {
         // Act
-        var request = factory.Create(new VerifyNotEmployed(), Guid.NewGuid(), 30);
+        var request = factory.Create(new TCommand(), Guid.NewGuid(), 30);
 
         // Assert
         Assert.Multiple(() =>
@@ -61,7 +64,7 @@ public class EmploymentCheckRequestFactoryTests
     public void Create_MapsIdentifiersAndReference(long apprenticeshipId, string? reference)
     {
         // Arrange
-        var command = new VerifyNotEmployed
+        var command = new TCommand
         {
             CorrelationId = Guid.NewGuid(),
             ULN = 1234567890L,
@@ -78,6 +81,7 @@ public class EmploymentCheckRequestFactoryTests
         Assert.Multiple(() =>
         {
             Assert.That(request.CorrelationId, Is.EqualTo(checkCorrelationId));
+            Assert.That(request.VerificationType, Is.EqualTo(expectedType));
             Assert.That(request.ULN, Is.EqualTo(command.ULN));
             Assert.That(request.EmployerAccountIdentifier, Is.EqualTo(command.EmployerAccountIdentifier));
             Assert.That(request.ApprenticeshipId, Is.EqualTo(apprenticeshipId));
@@ -89,7 +93,7 @@ public class EmploymentCheckRequestFactoryTests
     public void Create_UsesCurrentUtcTimeFromTimeProvider()
     {
         // Act
-        var request = factory.Create(new VerifyNotEmployed(), Guid.NewGuid(), 30);
+        var request = factory.Create(new TCommand(), Guid.NewGuid(), 30);
 
         // Assert
         Assert.Multiple(() =>

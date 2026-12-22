@@ -7,16 +7,44 @@ using SFA.DAS.EmploymentVerificationService.Messages.Learner.Commands;
 namespace SFA.DAS.EmploymentVerificationService.UnitTests.Processors;
 
 [TestFixture]
-public class VerifyNotEmployedProcessorTests
+public class EmploymentRegistrationProcessorTests
 {
-    private Mock<IVerifyNotEmployedService> service = null!;
+    private Mock<IEmploymentRegistrationService> service = null!;
     private VerifyNotEmployedProcessor processor = null!;
 
     [SetUp]
     public void SetUp()
     {
-        service = new Mock<IVerifyNotEmployedService>(MockBehavior.Strict);
+        service = new Mock<IEmploymentRegistrationService>(MockBehavior.Strict);
         processor = new VerifyNotEmployedProcessor(service.Object);
+    }
+
+    [Test]
+    public async Task ProcessAsync_DeserialisesAndForwardsVerifyEmployed()
+    {
+        var employedProcessor = new VerifyEmployedProcessor(service.Object);
+        var command = new VerifyEmployed
+        {
+            CorrelationId = Guid.NewGuid(),
+            ULN = 1234567890L,
+            EmployerAccountIdentifier = 456,
+            ApprenticeshipId = 789,
+            StartDate = new DateTime(2026, 1, 1),
+            DurationInDays = 15,
+            Reference = "reference"
+        };
+        using var cancellation = new CancellationTokenSource();
+        service.Setup(x => x.ProcessAsync(It.IsAny<VerifyEmployed>(), cancellation.Token))
+            .Returns(Task.CompletedTask);
+
+        await employedProcessor.ProcessAsync(BinaryData.FromObjectAsJson(command), cancellation.Token);
+
+        service.Verify(x => x.ProcessAsync(It.Is<VerifyEmployed>(m =>
+            m.CorrelationId == command.CorrelationId && m.ULN == command.ULN &&
+            m.EmployerAccountIdentifier == command.EmployerAccountIdentifier &&
+            m.ApprenticeshipId == command.ApprenticeshipId && m.StartDate == command.StartDate &&
+            m.DurationInDays == command.DurationInDays && m.Reference == command.Reference), cancellation.Token), Times.Once);
+        service.VerifyNoOtherCalls();
     }
 
     [TestCase(30, 789L, "reference")]
@@ -35,9 +63,9 @@ public class VerifyNotEmployedProcessorTests
             Reference = reference
         };
         using var cancellation = new CancellationTokenSource();
-        VerifyNotEmployed? received = null;
+        VerifyEmploymentCommandBase? received = null;
         service.Setup(x => x.ProcessAsync(It.IsAny<VerifyNotEmployed>(), cancellation.Token))
-            .Callback<VerifyNotEmployed, CancellationToken>((message, _) => received = message)
+            .Callback<VerifyEmploymentCommandBase, CancellationToken>((message, _) => received = message)
             .Returns(Task.CompletedTask);
 
         // Act

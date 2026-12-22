@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
 using Reqnroll;
 using SFA.DAS.EmploymentCheck.Types;
+using SFA.DAS.EmploymentVerificationService.Messages.Learner.Commands;
 using SFA.DAS.EmploymentVerificationService.Messages.Learner.Events;
 using SFA.DAS.EmploymentVerificationService.Models;
 using EmploymentCheckStatus = SFA.DAS.EmploymentVerificationService.Models.EmploymentCheckStatus;
@@ -10,12 +11,12 @@ using EmploymentCheckStatus = SFA.DAS.EmploymentVerificationService.Models.Emplo
 namespace SFA.DAS.EmploymentVerificationService.Specs.StepDefinitions;
 
 [Binding]
+[Scope(Feature = "Verify that a learner is not employed")]
 public sealed class VerifyNotEmployedSteps(TestSession scenario)
 {
     private bool requestWasNew;
     private EmploymentCheckCompletedEvent? completion;
     private VerifyNotEmployedCompleted? receivedCompletion;
-
     [Given("a VerifyNotEmployed check has been published by a consuming service")]
     public async Task PublishedRequest()
     {
@@ -67,7 +68,7 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
 
     private async Task<Guid> PublishCommandAndWaitForRegistration()
     {
-        await scenario.Publisher.PublishAsync(scenario.Command, CancellationToken.None);
+        await scenario.Publisher.PublishAsync((VerifyNotEmployed)scenario.Command, CancellationToken.None);
         var verification = await WaitForVerification("the verification and initial check in SQL",
             value => value.LearnerEmploymentChecks.Count == 1);
         scenario.CheckCorrelationId = verification.LearnerEmploymentChecks.Single().Detail.CheckCorrelationId;
@@ -98,9 +99,11 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
     public async Task RequestIsInProgress()
     {
         var verification = await LoadVerificationAsync();
+        Assert.That(verification.LearnerEmploymentChecks, Has.Count.EqualTo(1));
         var check = verification.LearnerEmploymentChecks.Single().Detail;
         Assert.Multiple(() =>
         {
+            Assert.That(verification.Detail.Type, Is.EqualTo(EmploymentVerificationType.NonEmployment));
             Assert.That(verification.UniqueLearnerNumber, Is.EqualTo(scenario.Command.ULN));
             Assert.That(verification.EmployerAccountId, Is.EqualTo(scenario.Command.EmployerAccountIdentifier));
             Assert.That(verification.ApprenticeshipId, Is.EqualTo(scenario.Command.ApprenticeshipId));
@@ -147,7 +150,7 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
                 { "correlationId", "checkType", "uln", "apprenticeshipAccountId", "apprenticeshipId", "minDate", "maxDate" }));
             Assert.That(body.GetProperty("correlationId").GetGuid(), Is.EqualTo(check.CheckCorrelationId)
                 .And.Not.EqualTo(scenario.Command.CorrelationId));
-            Assert.That(body.GetProperty("checkType").GetString(), Is.EqualTo("VerifyNotEmployed"));
+            Assert.That(body.GetProperty("checkType").GetString(), Is.EqualTo(nameof(VerifyNotEmployed)));
             Assert.That(body.GetProperty("uln").GetInt64(), Is.EqualTo(scenario.Command.ULN));
             Assert.That(body.GetProperty("apprenticeshipAccountId").GetInt32(), Is.EqualTo(scenario.Command.EmployerAccountIdentifier));
             Assert.That(body.GetProperty("apprenticeshipId").GetInt64(), Is.EqualTo(scenario.Command.ApprenticeshipId));
@@ -203,7 +206,8 @@ public sealed class VerifyNotEmployedSteps(TestSession scenario)
     [Then("^EVS publishes a VerifyNotEmployedCompleted message with NotEmployed=(True|False)$")]
     public async Task CompletionWasPublished(bool notEmployed)
     {
-        var sent = await scenario.WaitFor("VerifyNotEmployedCompleted on the test subscription", scenario.FindCompletion);
+        var sent = await scenario.WaitFor("VerifyNotEmployedCompleted on the test subscription",
+            scenario.FindCompletion<VerifyNotEmployedCompleted>);
         var message = sent.Body.ToObjectFromJson<VerifyNotEmployedCompleted>()!;
         receivedCompletion = message;
         Assert.Multiple(() =>
