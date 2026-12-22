@@ -91,3 +91,18 @@ IF NOT EXISTS (SELECT 1 FROM [dbo].[ApprovalsStatus]  WHERE [ApprovalsStatusId] 
     SET ApprovalsStatusId = 7
     WHERE ApprovalsStatusId = 5
 GO
+
+
+-- PV2-4341: The current verification and check model supersedes both generations of request and response tables.
+IF OBJECT_ID(N'[EVS].[EmploymentCheckResponse]', N'U') IS NOT NULL
+    DROP TABLE [EVS].[EmploymentCheckResponse];
+
+IF OBJECT_ID(N'[EVS].[EmploymentVerificationResponse]', N'U') IS NOT NULL
+    DROP TABLE [EVS].[EmploymentVerificationResponse];
+
+IF OBJECT_ID(N'[EVS].[EmploymentCheckRequest]', N'U') IS NOT NULL
+    DROP TABLE [EVS].[EmploymentCheckRequest];
+
+IF OBJECT_ID(N'[EVS].[EmploymentVerificationRequest]', N'U') IS NOT NULL
+    DROP TABLE [EVS].[EmploymentVerificationRequest];
+GO
